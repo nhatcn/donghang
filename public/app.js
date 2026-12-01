@@ -30,7 +30,7 @@ let S = {
   orders: [], status: null, tab: 'open', filter: 'all', date: 'all', q: '',
   open: null, selected: new Set(), batchOpen: false, user: null,
   mixOpen: false, mixDate: getTodayKey(), mixHistory: [],
-  prepSource: 'all',
+  prepSource: 'all', prepMode: 'sa',
   pickupOpen: false, pickups: [], pickupChannel: 'all', pickupFilterDate: 'today',
   lastFilteredIds: []
 };
@@ -70,8 +70,32 @@ function extractItemWeightGrams(sku, name) {
   return 0;
 }
 
-/* ---- Kiểm tra đơn tạo trong khung giờ 18h hôm qua đến 7h30 sáng nay ---- */
+/* ---- Lấy giờ/phút theo múi giờ Việt Nam (Asia/Ho_Chi_Minh) ---- */
+function getVnHourMin(ts) {
+  try {
+    const str = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    }).format(new Date(ts));
+    const [hh, mm] = str.split(':').map(Number);
+    return { h: hh === 24 ? 0 : hh, m: mm || 0 };
+  } catch {
+    const d = new Date(ts);
+    return { h: d.getHours(), m: d.getMinutes() };
+  }
+}
+
+/* ---- Kiểm tra đơn tạo trong khung giờ đêm 18h00 -> 07h30 sáng (mọi ngày) ---- */
 function isOvernightOrder(ts) {
+  if (!ts) return false;
+  const { h, m } = getVnHourMin(ts);
+  return h >= 18 || h < 7 || (h === 7 && m <= 30);
+}
+
+/* ---- Kiểm tra đơn thuộc đợt qua đêm gần nhất (18h hôm qua -> 7h30 sáng nay) để gộp thông báo đầu ngày ---- */
+function isMorningOvernightBatch(ts) {
   if (!ts) return false;
   const now = new Date();
   const today730 = new Date(now);
@@ -225,8 +249,8 @@ function notifyNewOrders(newOrders) {
   if (!newOrders.length) return;
 
   // Lọc tách đơn qua đêm (từ 18h hôm trước đến 7h30 sáng nay) và đơn thông thường
-  const overnightOrders = newOrders.filter(o => isOvernightOrder(o.created_at));
-  const regularOrders = newOrders.filter(o => !isOvernightOrder(o.created_at));
+  const overnightOrders = newOrders.filter(o => isMorningOvernightBatch(o.created_at));
+  const regularOrders = newOrders.filter(o => !isMorningOvernightBatch(o.created_at));
 
   // Quy tắc thông báo: Gộp các đơn từ 18h hôm qua đến 7h30 sáng nay thành 1 thông báo duy nhất
   if (overnightOrders.length > 0) {
@@ -648,28 +672,39 @@ function render() {
     shopee: basePrepOrders.filter(o => matchPrepSource(o, 'shopee')).length
   };
 
+  const prepModesEl = $('#prep-modes');
+  if (prepModesEl) {
+    prepModesEl.innerHTML = [
+      ['sa', 'Theo Sá'],
+      ['product', 'Theo sản phẩm']
+    ].map(([m, lbl]) =>
+      `<button class="prep-mode-btn ${S.prepMode === m ? 'on' : ''}" data-prep-mode="${m}">${lbl}</button>`
+    ).join('');
+  }
+
   const prepTabsEl = $('#prep-tabs');
   if (prepTabsEl) {
     const defs = [
-      ['all', 'Tất cả'],
-      ['tt_sp', 'TikTok + Shopee'],
-      ['tiktok', 'TikTok'],
-      ['shopee', 'Shopee']
+      ['all', 'Tất cả', 'Tất cả đơn'],
+      ['tt_sp', 'TT+SP', 'TikTok + Shopee'],
+      ['tiktok', 'TikTok', 'Chỉ TikTok'],
+      ['shopee', 'Shopee', 'Chỉ Shopee']
     ];
-    prepTabsEl.innerHTML = defs.map(([k, lbl]) =>
-      `<button class="prep-tab ${S.prepSource === k ? 'on' : ''}" data-prep-src="${k}">${lbl} <span>${prepCounts[k]}</span></button>`
+    prepTabsEl.innerHTML = defs.map(([k, lbl, ttl]) =>
+      `<button class="prep-tab ${S.prepSource === k ? 'on' : ''}" data-prep-src="${k}" title="${ttl}">${lbl}<span>${prepCounts[k]}</span></button>`
     ).join('');
   }
 
   const prepDescEl = $('#prep-desc');
   if (prepDescEl) {
     const descMap = {
-      all: 'Tổng số chưa đóng · Tất cả đơn',
-      tt_sp: 'Tổng số chưa đóng · TikTok + Shopee',
-      tiktok: 'Tổng số chưa đóng · Chỉ đơn TikTok',
-      shopee: 'Tổng số chưa đóng · Chỉ đơn Shopee'
+      all: 'Tất cả đơn chưa đóng',
+      tt_sp: 'TikTok + Shopee',
+      tiktok: 'Chỉ đơn TikTok',
+      shopee: 'Chỉ đơn Shopee'
     };
-    prepDescEl.textContent = (hasSelection ? `Đang lọc ${basePrepOrders.length} đơn chọn · ` : '') + (descMap[S.prepSource] || descMap.all);
+    const modeTxt = S.prepMode === 'product' ? 'Gom theo tên sản phẩm' : 'Quy đổi nguyên liệu Sá';
+    prepDescEl.textContent = (hasSelection ? `${basePrepOrders.length} đơn chọn · ` : '') + `${descMap[S.prepSource] || descMap.all} · ${modeTxt}`;
   }
 
   const prepOrders = basePrepOrders.filter(o => matchPrepSource(o, S.prepSource));
@@ -679,6 +714,9 @@ function render() {
   FRUIT_8_KEYS.forEach(f => {
     saMap.set(f.id, { id: f.id, name: f.name, short: f.short, grams: 0, pieces: 0, orders: new Set() });
   });
+
+  // Bản đồ theo từng tên sản phẩm thực tế (để biết tổng số loại đóng gói)
+  const prodMap = new Map();
 
   // Bản đồ sản phẩm vật tư / đóng sẵn không qua mã lô (chỉ gồm SKU đuôi 0200 / 0201)
   const otherMap = new Map();
@@ -692,12 +730,19 @@ function render() {
       if (is0200_0201) {
         // Quy tắc: Những mã đuôi 0200 / 0201 gộp theo tên sản phẩm đó lại (thùng, bao bì, vật tư...)
         const key = i.name;
-        const r = otherMap.get(key) || { name: key, qty: 0, orders: new Set() };
+        const r = otherMap.get(key) || { name: key, sku, qty: 0, orders: new Set() };
         r.qty += +i.qty;
         r.orders.add(o.id);
         otherMap.set(key, r);
         continue;
       }
+
+      // Gom theo tên sản phẩm + SKU thực tế
+      const pKey = sku ? ('SKU:' + sku) : ('NAME:' + String(i.name || '').trim().toLowerCase());
+      const pEntry = prodMap.get(pKey) || { name: i.name, sku: i.sku || '', qty: 0, orders: new Set() };
+      pEntry.qty += +i.qty;
+      pEntry.orders.add(o.id);
+      prodMap.set(pKey, pEntry);
 
       // TẤT CẢ SẢN PHẨM CÒN LẠI ĐỀU ĐƯỢC TẠO THÀNH TỪ SÁ:
       // 1. Mã TCC8* (Trái cây cuộn 8 vị): chia đều khối lượng cho 8 loại sá
@@ -770,6 +815,7 @@ function render() {
   }
 
   const saList = [...saMap.values()].filter(x => x.grams > 0 || x.pieces > 0).sort((a, b) => b.grams - a.grams || b.pieces - a.pieces);
+  const prodList = [...prodMap.values()].filter(x => x.qty > 0).sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name, 'vi'));
   const otherList = [...otherMap.values()].sort((a, b) => b.qty - a.qty);
 
   const fmtWeight = g => {
@@ -788,48 +834,90 @@ function render() {
   if (hasSelection) {
     sumHtml += `<div class="s-section sa"><span>Tính cho ${prepOrders.length} đơn đã chọn</span><button class="batch-link" data-prep-all="1">Xem tất cả</button></div>`;
   }
-  if (saList.length > 0) {
-    sumHtml += `<div class="s-section sa">Cần chuẩn bị từ Sá</div>`;
-    sumHtml += saList.map(r => `
-      <div class="srow sa-row">
-        <div class="t">
-          <b>${esc(r.name)}</b>
-          <small>${r.orders.size} đơn${r.short ? ` · viết tắt: <b>${esc(r.short)}</b>` : ''}</small>
-        </div>
-        <div class="n" style="font-size:16px">${fmtSaAmount(r)}</div>
-      </div>
-    `).join('');
-  }
-  if (otherList.length > 0) {
-    sumHtml += `<div class="s-section">Vật tư & Thùng carton (đuôi 0200/0201)</div>`;
-    sumHtml += otherList.map(r => `
-      <div class="srow">
-        <div class="t">
-          ${esc(r.name)}
-          <small>${r.orders.size} đơn</small>
-        </div>
-        <div class="n">${fq(r.qty)}</div>
-      </div>
-    `).join('');
-  }
-  if (!saList.length && !otherList.length) {
-    sumHtml = '<div class="empty" style="padding:40px 10px;font-size:14px">Không còn gì cần chuẩn bị</div>';
-  }
-  $('#sum').innerHTML = sumHtml;
 
-  const totalTypes = saList.length + otherList.length;
-  $('#sfoot').textContent = totalTypes ? `${totalTypes} loại cần chuẩn bị` : '';
+  let totalTypes = 0;
+  if (S.prepMode === 'product') {
+    const totalProdQty = prodList.reduce((acc, r) => acc + r.qty, 0);
+    const totalOtherQty = otherList.reduce((acc, r) => acc + r.qty, 0);
+    if (prodList.length > 0) {
+      sumHtml += `<div class="s-section sa"><span>Sản phẩm đóng gói (${prodList.length} loại)</span><span>${fq(totalProdQty)} sp</span></div>`;
+      sumHtml += prodList.map(r => `
+        <div class="srow sa-row">
+          <div class="t">
+            <b>${esc(r.name)}</b>
+            <small>${r.sku ? esc(r.sku) + ' · ' : ''}${r.orders.size} đơn</small>
+          </div>
+          <div class="n" style="font-size:16px">×${fq(r.qty)}</div>
+        </div>
+      `).join('');
+    }
+    if (otherList.length > 0) {
+      sumHtml += `<div class="s-section"><span>Vật tư & Thùng carton (${otherList.length} loại)</span><span>${fq(totalOtherQty)}</span></div>`;
+      sumHtml += otherList.map(r => `
+        <div class="srow">
+          <div class="t">
+            ${esc(r.name)}
+            <small>${r.orders.size} đơn</small>
+          </div>
+          <div class="n">×${fq(r.qty)}</div>
+        </div>
+      `).join('');
+    }
+    if (!prodList.length && !otherList.length) {
+      sumHtml = '<div class="empty" style="padding:40px 10px;font-size:14px">Không còn sản phẩm nào cần đóng gói</div>';
+    }
+    totalTypes = prodList.length + otherList.length;
+    $('#sum').innerHTML = sumHtml;
+    $('#sfoot').textContent = totalTypes ? `Tổng: ${totalTypes} loại sản phẩm (${fq(totalProdQty + totalOtherQty)} món)` : '';
+  } else {
+    if (saList.length > 0) {
+      sumHtml += `<div class="s-section sa"><span>Cần chuẩn bị từ Sá</span><span>${saList.length} loại</span></div>`;
+      sumHtml += saList.map(r => `
+        <div class="srow sa-row">
+          <div class="t">
+            <b>${esc(r.name)}</b>
+            <small>${r.orders.size} đơn${r.short ? ` · viết tắt: <b>${esc(r.short)}</b>` : ''}</small>
+          </div>
+          <div class="n" style="font-size:16px">${fmtSaAmount(r)}</div>
+        </div>
+      `).join('');
+    }
+    if (otherList.length > 0) {
+      sumHtml += `<div class="s-section">Vật tư & Thùng carton (đuôi 0200/0201)</div>`;
+      sumHtml += otherList.map(r => `
+        <div class="srow">
+          <div class="t">
+            ${esc(r.name)}
+            <small>${r.orders.size} đơn</small>
+          </div>
+          <div class="n">${fq(r.qty)}</div>
+        </div>
+      `).join('');
+    }
+    if (!saList.length && !otherList.length) {
+      sumHtml = '<div class="empty" style="padding:40px 10px;font-size:14px">Không còn gì cần chuẩn bị</div>';
+    }
+    totalTypes = saList.length + otherList.length;
+    $('#sum').innerHTML = sumHtml;
+    $('#sfoot').textContent = totalTypes ? `${totalTypes} loại cần chuẩn bị` : '';
+  }
 
   const open = S.orders.filter(o => o.status === 'open');
   $('#bn1').textContent = open.length; $('#bn2').textContent = totalTypes;
 
   const curTabOrders = S.orders.filter(o => o.status === S.tab);
-  const cnt = {all: curTabOrders.length, pri: curTabOrders.filter(o => o.priority).length};
+  const cnt = {
+    all: curTabOrders.length,
+    pri: curTabOrders.filter(o => o.priority).length,
+    overnight: curTabOrders.filter(o => isOvernightOrder(o.created_at)).length
+  };
   for (const k of ['shopee', 'tiktok', 'odoo']) cnt[k] = curTabOrders.filter(o => o.source === k).length;
-  $('#chips').innerHTML = [['all', 'Tất cả'], ['pri', 'Ưu tiên'], ['shopee', 'Shopee'], ['tiktok', 'TikTok'], ['odoo', 'Khác']].map(([k, l]) =>
+  $('#chips').innerHTML = [['all', 'Tất cả'], ['pri', 'Ưu tiên'], ['overnight', 'Đơn đêm'], ['shopee', 'Shopee'], ['tiktok', 'TikTok'], ['odoo', 'Khác']].map(([k, l]) =>
     `<button class="chip ${S.filter === k ? 'on' : ''}" data-filter="${k}">${l} · ${cnt[k]}</button>`).join('');
   document.querySelectorAll('.seg button').forEach(b => b.classList.toggle('on', b.dataset.tab === S.tab));
   document.querySelectorAll('#dates button').forEach(b => b.classList.toggle('on', b.dataset.date === S.date));
+  const dateSel = $('#date-sel');
+  if (dateSel) dateSel.value = S.date;
 
   const st = S.status;
   if (!st || !st.enabled) {
@@ -848,6 +936,7 @@ function render() {
     if (!matchDate(orderTime)) return false;
     if (!matchQuery(o)) return false;
     if (S.filter === 'pri') return Boolean(o.priority);
+    if (S.filter === 'overnight') return isOvernightOrder(o.created_at);
     if (S.filter !== 'all') return o.source === S.filter;
     return true;
   });
@@ -876,13 +965,19 @@ function render() {
 
   $('#grid').innerHTML = list.length ? list.map(o => {
     const d = o.items.filter(i => i.done).length, t = o.items.length;
-    const todo = o.items.filter(i => !i.done).slice(0, 3).map(i => `${esc(i.name)} <b>×${fq(i.qty)}</b>`).join('<br>');
+    const undone = o.items.filter(i => !i.done);
+    const todoRows = undone.slice(0, 3).map(i =>
+      `<div class="nm-row"><span>${esc(i.name)}</span><b>×${fq(i.qty)}</b></div>`
+    ).join('') + (undone.length > 3 ? `<div class="nm-more">+ ${undone.length - 3} sản phẩm khác</div>` : '');
     const phoneHtml = o.phone ? `<a href="tel:${esc(o.phone)}">${esc(o.phone)}</a>` : '';
     const money = o.amount_total ? fmtMoney(o.amount_total, o.currency) : '';
     const isSel = S.selected.has(o.id);
     const isDone = o.status === 'done';
     const isOvernight = isOvernightOrder(o.created_at);
     const isReminded = Boolean(o.reminded_at) && !isDone;
+    const timeTxt = isDone ? (o.done_at ? ago(o.done_at) : ago(o.created_at)) : ago(o.created_at);
+
+    const hasAlertTags = isReminded || (isOvernight && !isDone) || (o.priority && !isDone) || (isDone && o.picked_up_at);
 
     return `<div class="card ${o.priority ? 'pri' : ''} ${isDone ? 'fin' : ''} ${isSel ? 'selected' : ''} ${isOvernight && !isDone ? 'overnight' : ''} ${isReminded ? 'reminded' : ''}" data-id="${o.id}">
       <div class="h">
@@ -890,36 +985,43 @@ function render() {
           ${isSel ? IC_CHK : ''}
         </button>
         <div class="h-info">
-          <div class="code" ${isOvernight && !isDone ? 'style="color:#dc2626;font-weight:800"' : ''}>
-            ${isReminded ? '<span class="remind-pin-ico" title="Đơn nhắc nhở — đã ghim lên đầu">📌🔔</span> ' : ''}${esc(o.label)}
+          <div class="code-row">
+            ${isReminded ? '<span class="remind-pin-ico" title="Đơn nhắc nhở — đã ghim đầu">📌🔔</span>' : ''}
+            <span class="code">${esc(o.label)}</span>
+            <span class="tag ${o.source}">${SRC[o.source] || o.source}</span>
+            <span class="ago">${timeTxt}</span>
           </div>
-          <div class="cust">${esc(o.customer)}</div>
+          <div class="cust-row">
+            <span class="cust">${esc(o.customer || '—')}</span>
+            ${phoneHtml || money ? `<span class="extra-inline">${phoneHtml}${phoneHtml && money ? ' · ' : ''}${money ? '<b>' + money + '</b>' : ''}</span>` : ''}
+          </div>
         </div>
-        ${isManager && !isDone ? `<button class="remind-btn" data-remind="${o.id}" title="Nhắc nhở đơn này">🔔 Nhắc nhở</button>` : ''}
-        ${isAdmin ? `<button class="del-card-btn" data-del-order="${o.id}" title="Xóa đơn hàng" style="color:var(--mute);padding:6px;border-radius:4px;display:flex;align-items:center" aria-label="Xóa đơn"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>` : ''}
-        <button class="star ${o.priority ? 'on' : ''}" data-star="${o.id}" aria-label="Ưu tiên">${IC_FLAG}</button>
+        <div class="card-acts">
+          ${isManager && !isDone ? `<button class="remind-btn" data-remind="${o.id}" title="Nhắc nhở đơn này">🔔<span>Nhắc</span></button>` : ''}
+          <button class="star ${o.priority ? 'on' : ''}" data-star="${o.id}" aria-label="Ưu tiên">${IC_FLAG}</button>
+          ${isAdmin ? `<button class="del-card-btn" data-del-order="${o.id}" title="Xóa đơn hàng" aria-label="Xóa đơn"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></button>` : ''}
+        </div>
       </div>
-      <div class="meta">
-        ${isReminded ? `<span class="tag tag-remind" title="Nhắc nhở bởi ${esc(o.reminded_by || 'Quản lý')} lúc ${fmtDateTime(o.reminded_at)}">📌🔔 NHẮC NHỞ${o.reminded_by ? ' · ' + esc(o.reminded_by) : ''}</span>` : ''}
-        <span class="tag ${o.source}">${SRC[o.source] || o.source}</span>
-        ${isOvernight && !isDone ? '<span class="tag tag-red">ĐƠN ĐÊM 18H-7H30</span>' : ''}
-        ${o.priority && !isDone ? '<span class="tag pri">ƯU TIÊN</span>' : ''}
-        ${isDone ? '<span class="tag ok">HOÀN TẤT</span>' : ''}
-        ${isDone && o.picked_up_at ? `<span class="tag tag-pickup">🚚 Shipper đã lấy${o.pickup_seq ? ' · Đợt ' + o.pickup_seq : ''}</span>` : ''}
-        <span class="ago">${isDone ? (o.done_at ? 'Xong ' + ago(o.done_at) : ago(o.created_at)) : ago(o.created_at)}</span>
-      </div>
-      ${o.packer_note ? `<div class="card-pnote">📝 <b>Ghi chú kho:</b> ${esc(o.packer_note)}</div>` : ''}
-      ${phoneHtml || money ? `<div class="extra">${phoneHtml}${phoneHtml && money ? ' · ' : ''}${money ? '<b>' + money + '</b>' : ''}</div>` : ''}
-      <div class="names">${todo || 'Đã xong hết'}</div>
+      ${hasAlertTags ? `
+        <div class="meta">
+          ${isReminded ? `<span class="tag tag-remind" title="Nhắc nhở bởi ${esc(o.reminded_by || 'Quản lý')}">NHẮC NHỞ${o.reminded_by ? ' · ' + esc(o.reminded_by) : ''}</span>` : ''}
+          ${isOvernight && !isDone ? '<span class="tag tag-red">ĐƠN ĐÊM 18H-7H30</span>' : ''}
+          ${o.priority && !isDone ? '<span class="tag pri">ƯU TIÊN</span>' : ''}
+          ${isDone && o.picked_up_at ? `<span class="tag tag-pickup">🚚 Shipper Đợt ${o.pickup_seq || ''}</span>` : ''}
+        </div>
+      ` : ''}
+      ${o.packer_note ? `<div class="card-pnote">📝 ${esc(o.packer_note)}</div>` : ''}
+      ${todoRows ? `<div class="names">${todoRows}</div>` : (isDone ? '' : '<div class="names all-ticked">✓ Đã tick đủ món</div>')}
       ${isDone ? `
         <div class="done-details">
-          <span>🕒 Hoàn tất: <b>${fmtDateTime(o.done_at || o.created_at)}</b> (${ago(o.done_at || o.created_at)})</span>
-          ${o.confirmed_by_name ? `<span>👤 Người đóng: <b>${esc(o.confirmed_by_name)}</b></span>` : ''}
-          ${o.picked_up_at ? `<span>🚚 Shipper lấy: <b>${fmtDateTime(o.picked_up_at)}</b>${o.pickup_seq ? ` (Đợt ${o.pickup_seq})` : ''}</span>` : ''}
+          <span>✅ <b>${fmtDateTime(o.done_at || o.created_at)}</b>${o.confirmed_by_name ? ` · ${esc(o.confirmed_by_name)}` : ''}</span>
+          ${o.picked_up_at ? `<span>🚚 Lấy lúc ${fmtDateTime(o.picked_up_at)}</span>` : ''}
         </div>
       ` : `
-        <div class="bar"><i style="width:${t ? d / t * 100 : 0}%"></i></div>
-        <div class="prog"><span>Đã đóng ${d}/${t} món</span><span>Mở đơn ›</span></div>
+        <div class="card-foot">
+          <div class="bar"><i style="width:${t ? d / t * 100 : 0}%"></i></div>
+          <div class="prog"><span><b>${d}/${t}</b> món</span><span>Chi tiết ›</span></div>
+        </div>
       `}
     </div>`;
   }).join('') : `<div class="empty">${emptyMsg}</div>`;
@@ -938,60 +1040,70 @@ function renderModal() {
   const isAdmin = S.user && S.user.role === 'admin';
   const isDone = o.status === 'done';
   const isReminded = Boolean(o.reminded_at) && !isDone;
+  const isOvernight = isOvernightOrder(o.created_at) && !isDone;
 
   $('#sheet').innerHTML = `
     <header>
-      <button class="btn" data-close="1">‹ Quay lại</button>
-      <h3>${isReminded ? '<span class="remind-pin-ico">📌🔔</span> ' : ''}${esc(o.label)} <span class="tag ${o.source}" style="vertical-align:middle">${SRC[o.source] || o.source}</span>
-        <div class="cust" style="font-size:13px;font-weight:400;margin-top:2px">${esc(o.customer)}</div>
+      <button class="btn back-btn" data-close="1">‹ Quay lại</button>
+      <h3>
+        <div class="mh-title">
+          ${isReminded ? '<span class="remind-pin-ico">📌🔔</span>' : ''}
+          <span>${esc(o.label)}</span>
+          <span class="tag ${o.source}">${SRC[o.source] || o.source}</span>
+          ${isOvernight ? '<span class="tag tag-red">🌙 ĐƠN ĐÊM</span>' : ''}
+        </div>
+        <div class="cust mh-cust">${esc(o.customer || '—')}</div>
       </h3>
-      ${isManager && !isDone ? `<button class="remind-btn" data-remind="${o.id}">🔔 Nhắc nhở đơn này</button>` : ''}
-      <button class="btn s ${o.priority ? 'on' : ''}" data-star="${o.id}">${IC_FLAG}<span>${o.priority ? 'Đã ưu tiên' : 'Đánh ưu tiên'}</span></button>
+      ${isManager && !isDone ? `<button class="remind-btn" data-remind="${o.id}" title="Nhắc nhở đơn này">🔔 <span>Nhắc</span></button>` : ''}
+      <button class="btn s ${o.priority ? 'on' : ''}" data-star="${o.id}" title="Đánh ưu tiên">${IC_FLAG}<span>${o.priority ? 'Ưu tiên' : 'Ưu tiên'}</span></button>
+      ${isAdmin ? `
+        <button class="btn btn-del-ico" data-del-order="${o.id}" title="Xóa vĩnh viễn đơn hàng này" aria-label="Xóa đơn">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+        </button>
+      ` : ''}
     </header>
     ${isReminded ? `
       <div class="remind-banner">
-        <span>📌🔔 <b>Đơn được nhắc nhở</b> bởi <b>${esc(o.reminded_by || 'Quản lý')}</b> lúc ${fmtDateTime(o.reminded_at)}</span>
+        <span>📌🔔 <b>Nhắc nhở</b> bởi <b>${esc(o.reminded_by || 'Quản lý')}</b> · ${fmtDateTime(o.reminded_at)}</span>
         ${isManager ? `<button class="batch-link" data-unremind="${o.id}" style="margin-left:auto;color:#92400e">Bỏ ghim</button>` : ''}
       </div>
     ` : ''}
     ${isDone ? `
       <div class="done-banner">
-        <span>✅ Đã hoàn tất lúc <b>${fmtDateTime(o.done_at || o.created_at)}</b> (${ago(o.done_at || o.created_at)})</span>
-        ${o.confirmed_by_name ? `<span>· Người đóng hàng: <b>${esc(o.confirmed_by_name)}</b></span>` : ''}
-        ${o.picked_up_at ? `<span>· 🚚 Shipper đã lấy lúc <b>${fmtDateTime(o.picked_up_at)}</b>${o.pickup_seq ? ` (Đợt ${o.pickup_seq})` : ''}</span>` : ''}
+        <span>✅ Xong lúc <b>${fmtDateTime(o.done_at || o.created_at)}</b></span>
+        ${o.confirmed_by_name ? `<span>· 👤 <b>${esc(o.confirmed_by_name)}</b></span>` : ''}
+        ${o.picked_up_at ? `<span>· 🚚 Shipper Đợt ${o.pickup_seq || ''} (${fmtDateTime(o.picked_up_at)})</span>` : ''}
       </div>
     ` : ''}
-    ${o.note ? `<div class="note"><b>Ghi chú đơn (Odoo):</b> ${esc(o.note)}</div>` : ''}
+    ${o.note ? `<div class="note"><b>Ghi chú Odoo:</b> ${esc(o.note)}</div>` : ''}
+    ${o.phone || money || o.salesperson || o.address ? `
+      <div class="info-row">
+        ${o.phone ? `<span>📞 <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></span>` : ''}
+        ${money ? `<span>💰 <b>${money}</b></span>` : ''}
+        ${o.salesperson ? `<span>👤 ${esc(o.salesperson)}</span>` : ''}
+        ${o.address ? `<span>📍 ${esc(o.address)}</span>` : ''}
+      </div>
+    ` : ''}
     <div class="packer-note-box">
-      <div class="pnote-head">
-        <b>📝 Ghi chú kho / Hẹn ngày giao</b>
-        ${o.packer_note_by ? `<small>Cập nhật bởi <b>${esc(o.packer_note_by)}</b>${o.packer_note_at ? ' · ' + fmtDateTime(o.packer_note_at) : ''}</small>` : ''}
+      <div class="pnote-form">
+        <input type="text" id="packer-note-inp" value="${esc(o.packer_note || '')}" placeholder="📝 Ghi chú kho / hẹn ngày giao (vd: 03/12 giao)..." autocomplete="off">
+        <label class="pnote-date-btn" title="Chọn ngày giao dự kiến">
+          📅<input type="date" id="pnote-date-pick">
+        </label>
+        <button class="btn p" data-save-pnote="${o.id}">Lưu</button>
       </div>
       <div class="pnote-presets">
-        <label class="pnote-date-btn" title="Chọn ngày giao dự kiến">
-          📅 Chọn ngày giao
-          <input type="date" id="pnote-date-pick">
-        </label>
-        <button type="button" class="pnote-chip" data-pnote-preset="Hẹn giao ngày mai">Hẹn giao ngày mai</button>
+        <button type="button" class="pnote-chip" data-pnote-preset="Hẹn giao ngày mai">Mai giao</button>
         <button type="button" class="pnote-chip" data-pnote-preset="Chờ sản xuất thêm">Chờ hàng</button>
         <button type="button" class="pnote-chip" data-pnote-preset="Đã đóng xong chờ giao">Chờ giao</button>
+        ${o.packer_note_by ? `<span class="pnote-by">${esc(o.packer_note_by)} · ${fmtDateTime(o.packer_note_at)}</span>` : ''}
       </div>
-      <div class="pnote-form">
-        <input type="text" id="packer-note-inp" value="${esc(o.packer_note || '')}" placeholder="Vd: Ngày 03/12 sẽ giao, khách hẹn lấy chiều..." autocomplete="off">
-        <button class="btn p" data-save-pnote="${o.id}">Lưu ghi chú</button>
-      </div>
-    </div>
-    <div class="info-row">
-      ${o.phone ? `<span>📞 <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></span>` : ''}
-      ${money ? `<span>💰 <b>${money}</b></span>` : ''}
-      ${o.salesperson ? `<span>👤 ${esc(o.salesperson)}</span>` : ''}
-      ${o.address ? `<span>📍 ${esc(o.address)}</span>` : ''}
     </div>
     ${!isDone && t > 0 ? `
       <div class="quick-chk-bar">
-        <span>Tiến độ đóng hàng: <b>${d}/${t} món</b></span>
+        <span>Tiến độ: <b>${d}/${t} món</b></span>
         <div class="quick-chk-actions">
-          ${d < t ? `<button class="btn quick-chk-btn" data-check-all="${o.id}" data-v="1">✓ Tick nhanh tất cả (${t} món)</button>` : ''}
+          ${d < t ? `<button class="btn quick-chk-btn" data-check-all="${o.id}" data-v="1">✓ Tick tất cả (${t})</button>` : ''}
           ${d > 0 ? `<button class="batch-link" data-check-all="${o.id}" data-v="0">Bỏ tick hết</button>` : ''}
         </div>
       </div>
@@ -1003,7 +1115,7 @@ function renderModal() {
       <div class="it ${i.done ? 'done' : ''}">
         <div class="tap" data-chk="${i.id}" data-v="${i.done ? 0 : 1}">
           <button class="chk" tabindex="-1">${i.done ? IC_CHK : ''}</button>
-          <div class="nm">${esc(i.name)}<small>${esc(i.sku)}</small></div>
+          <div class="nm">${esc(i.name)}${i.sku ? `<small>${esc(i.sku)}</small>` : ''}</div>
           <div class="qty">×${fq(i.qty)}</div>
         </div>
         <div class="lotw">
@@ -1022,12 +1134,6 @@ function renderModal() {
           ? `<button class="btn p" data-all="${o.id}">Hoàn tất đơn</button>`
           : `<button class="btn" data-all="${o.id}" disabled style="opacity:.45;cursor:not-allowed" title="Cần tick đủ tất cả ${t} món mới được hoàn tất">Tick đủ ${t} món để hoàn tất (${d}/${t})</button>`)
       }
-      ${isAdmin ? `
-        <button class="btn btn-del-order" style="margin-top:12px;width:100%;padding:10px 14px;display:flex;align-items:center;justify-content:center;gap:6px" data-del-order="${o.id}">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
-          <span>Xóa vĩnh viễn đơn hàng này</span>
-        </button>
-      ` : ''}
     </div>`;
 }
 
@@ -1577,6 +1683,7 @@ document.addEventListener('click', e => {
   if ((el = q('filter'))) { S.filter = el.dataset.filter; return preserveScroll(render); }
   if ((el = q('date'))) { S.date = el.dataset.date; return preserveScroll(render); }
   if ((el = q('prep-src'))) { S.prepSource = el.dataset.prepSrc; return preserveScroll(render); }
+  if ((el = q('prep-mode'))) { S.prepMode = el.dataset.prepMode; return preserveScroll(render); }
   if (q('refresh')) return refresh();
   if (q('reset')) {
     localStorage.removeItem(DEMO_STORE_KEY);
@@ -1956,6 +2063,10 @@ document.addEventListener('change', e => {
   if (e.target.id === 'pickup-hist-picker' && e.target.value) {
     S.pickupFilterDate = e.target.value;
     renderPickupModal();
+  }
+  if (e.target.id === 'date-sel') {
+    S.date = e.target.value;
+    preserveScroll(render);
   }
 });
 document.addEventListener('keydown', e => {
