@@ -75,18 +75,43 @@ db.exec(`
     message TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS shipper_pickups(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pickup_date TEXT NOT NULL,
+    seq_no INTEGER NOT NULL DEFAULT 1,
+    channel TEXT DEFAULT 'all',
+    note TEXT DEFAULT '',
+    order_count INTEGER DEFAULT 0,
+    order_ids TEXT DEFAULT '[]',
+    order_labels TEXT DEFAULT '[]',
+    created_by INTEGER,
+    created_by_name TEXT DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
 `);
 
 // Thêm cột mới nếu database cũ chưa có
 const cols = [
   ['phone', 'TEXT'], ['email', 'TEXT'], ['address', 'TEXT'],
   ['salesperson', 'TEXT'], ['amount_total', 'REAL'], ['currency', 'TEXT'],
-  ['done_at', 'INTEGER'], ['confirmed_by', 'INTEGER'], ['confirmed_by_name', 'TEXT']
+  ['done_at', 'INTEGER'], ['confirmed_by', 'INTEGER'], ['confirmed_by_name', 'TEXT'],
+  ['reminded_at', 'INTEGER'], ['reminded_by', 'TEXT'],
+  ['packer_note', 'TEXT'], ['packer_note_by', 'TEXT'], ['packer_note_at', 'INTEGER'],
+  ['picked_up_at', 'INTEGER'], ['pickup_id', 'INTEGER'], ['pickup_seq', 'INTEGER']
 ];
 for (const [name, type] of cols) {
   try { db.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`); } catch {}
 }
 try { db.exec('ALTER TABLE orders ADD COLUMN odoo_write TEXT'); } catch {}
+
+export function getLocalDateKey(ts = Date.now()) {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).format(new Date(ts));
+}
 
 // Password utilities
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
@@ -279,6 +304,135 @@ export function deleteOrder(orderId) {
     db.prepare('DELETE FROM orders WHERE id=?').run(id);
     db.exec('COMMIT');
     return true;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+export function deleteOrdersBatch(orderIds) {
+  const ids = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return 0;
+  const placeholders = ids.map(() => '?').join(',');
+  db.exec('BEGIN');
+  try {
+    db.prepare(`DELETE FROM items WHERE order_id IN (${placeholders})`).run(...ids);
+    const r = db.prepare(`DELETE FROM orders WHERE id IN (${placeholders})`).run(...ids);
+    db.exec('COMMIT');
+    return Number(r.changes || 0);
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+export function setAllItemsDone(orderId, done) {
+  const id = Number(orderId);
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE items SET done=? WHERE order_id=?').run(done ? 1 : 0, id);
+    if (!done) {
+      db.prepare("UPDATE orders SET status='open', done_at=NULL, confirmed_by=NULL, confirmed_by_name=NULL WHERE id=? AND status='done'").run(id);
+    }
+    db.exec('COMMIT');
+    return true;
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+export function getAllMixLots(limit = 120) {
+  const rows = db.prepare("SELECT k, v FROM kv WHERE k LIKE 'mix_lot_2%' ORDER BY k DESC LIMIT ?").all(limit);
+  return rows.map(r => {
+    const date = r.k.replace(/^mix_lot_/, '');
+    let lots = {};
+    try { lots = JSON.parse(r.v || '{}'); } catch {}
+    return { date, lots };
+  }).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x.date));
+}
+
+export function createShipperPickup({ pickupDate, channel = 'all', note = '', orderIds = [], userId = null, userName = '' }) {
+  const dateKey = String(pickupDate || getLocalDateKey()).slice(0, 10);
+  const cleanIds = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+  const now = Date.now();
+
+  db.exec('BEGIN');
+  try {
+    const row = db.prepare('SELECT COALESCE(MAX(seq_no), 0) AS max_seq FROM shipper_pickups WHERE pickup_date=?').get(dateKey);
+    const seqNo = (row?.max_seq || 0) + 1;
+
+    let matchedOrders = [];
+    if (cleanIds.length) {
+      const ph = cleanIds.map(() => '?').join(',');
+      matchedOrders = db.prepare(`SELECT id, label FROM orders WHERE id IN (${ph}) ORDER BY id ASC`).all(...cleanIds);
+    }
+    const validIds = matchedOrders.map(o => o.id);
+    const labels = matchedOrders.map(o => o.label || String(o.id));
+
+    const ins = db.prepare(`
+      INSERT INTO shipper_pickups (pickup_date, seq_no, channel, note, order_count, order_ids, order_labels, created_by, created_by_name, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      dateKey,
+      seqNo,
+      String(channel || 'all'),
+      String(note || '').trim(),
+      validIds.length,
+      JSON.stringify(validIds),
+      JSON.stringify(labels),
+      userId ? Number(userId) : null,
+      String(userName || ''),
+      now
+    );
+
+    const pickupId = Number(ins.lastInsertRowid);
+    if (validIds.length) {
+      const ph = validIds.map(() => '?').join(',');
+      db.prepare(`UPDATE orders SET picked_up_at=?, pickup_id=?, pickup_seq=? WHERE id IN (${ph})`).run(now, pickupId, seqNo, ...validIds);
+    }
+
+    db.exec('COMMIT');
+    return {
+      id: pickupId,
+      pickup_date: dateKey,
+      seq_no: seqNo,
+      channel: String(channel || 'all'),
+      note: String(note || '').trim(),
+      order_count: validIds.length,
+      order_ids: validIds,
+      order_labels: labels,
+      created_by: userId ? Number(userId) : null,
+      created_by_name: String(userName || ''),
+      created_at: now
+    };
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+export function getShipperPickups(dateKey = null, limit = 150) {
+  const rows = dateKey
+    ? db.prepare('SELECT * FROM shipper_pickups WHERE pickup_date=? ORDER BY id DESC').all(String(dateKey).slice(0, 10))
+    : db.prepare('SELECT * FROM shipper_pickups ORDER BY pickup_date DESC, id DESC LIMIT ?').all(limit);
+  return rows.map(r => {
+    let order_ids = [];
+    let order_labels = [];
+    try { order_ids = JSON.parse(r.order_ids || '[]'); } catch {}
+    try { order_labels = JSON.parse(r.order_labels || '[]'); } catch {}
+    return { ...r, order_ids, order_labels };
+  });
+}
+
+export function deleteShipperPickup(pickupId) {
+  const id = Number(pickupId);
+  db.exec('BEGIN');
+  try {
+    db.prepare('UPDATE orders SET picked_up_at=NULL, pickup_id=NULL, pickup_seq=NULL WHERE pickup_id=?').run(id);
+    const r = db.prepare('DELETE FROM shipper_pickups WHERE id=?').run(id);
+    db.exec('COMMIT');
+    return Number(r.changes || 0) > 0;
   } catch (e) {
     db.exec('ROLLBACK');
     throw e;

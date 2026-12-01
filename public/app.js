@@ -8,7 +8,32 @@ const $ = s => document.querySelector(s);
 const IC_FLAG = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M5 3v18h2v-7h11l-2-4 2-4H7V3z"/></svg>';
 const IC_CHK = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5 10-10"/></svg>';
 const SRC = {odoo: 'Odoo', shopee: 'Shopee', tiktok: 'TikTok', manual: 'Thủ công'};
-let S = {orders: [], status: null, tab: 'open', filter: 'all', date: 'all', q: '', open: null, selected: new Set(), batchOpen: false, user: null, mixOpen: false};
+function getTodayKey() {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(new Date());
+  } catch {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+}
+function fmtDateKey(dateKey) {
+  if (!dateKey || !/^\d{4}-\d{2}-\d{2}$/.test(dateKey)) return dateKey || '';
+  const [y, m, d] = dateKey.split('-');
+  return `${d}/${m}/${y}`;
+}
+let S = {
+  orders: [], status: null, tab: 'open', filter: 'all', date: 'all', q: '',
+  open: null, selected: new Set(), batchOpen: false, user: null,
+  mixOpen: false, mixDate: getTodayKey(), mixHistory: [],
+  prepSource: 'all',
+  pickupOpen: false, pickups: [], pickupChannel: 'all', pickupFilterDate: 'today',
+  lastFilteredIds: []
+};
 let DEMO = false, LIVE = false, demoData = null;
 let scrollY = 0;
 let knownOrderIds = new Set(); // dùng để phát hiện đơn mới
@@ -377,30 +402,103 @@ async function api(u, m = 'GET', b) {
 }
 
 function demo(u, m, b) {
-  const D = demoData, parts = u.split('/');
+  const D = demoData, parts = u.split('?')[0].split('/');
   if (u === '/api/auth/me') {
     return { ok: true, user: S.user || { id: 1, username: 'demo', display_name: 'Người dùng Thử nghiệm', role: 'packer' } };
   }
   if (u === '/api/auth/logout') return { ok: true };
   if (u === '/api/status') return {enabled: true, ok_at: Date.now() - 60000, error: ''};
   if (u === '/api/sync') return {ok: true, error: ''};
-  if (u.startsWith('/api/mix-lot')) {
+  if (u.startsWith('/api/mix-lots') || u.startsWith('/api/mix-lot')) {
+    let store = {};
+    try { store = JSON.parse(localStorage.getItem('tc_demo_mix_lots_v2') || '{}'); } catch {}
+    const today = getTodayKey();
     if (m === 'POST') {
-      try { localStorage.setItem('tc_demo_mix_lot', JSON.stringify(b.lots)); } catch {}
-      return { ok: true, lots: b.lots };
+      const dateKey = b?.date || today;
+      store[dateKey] = b?.lots || {};
+      try { localStorage.setItem('tc_demo_mix_lots_v2', JSON.stringify(store)); } catch {}
+      const history = Object.keys(store).sort().reverse().map(date => ({ date, lots: store[date] }));
+      return { ok: true, date: dateKey, lots: store[dateKey], history };
     }
-    let lots = {};
-    try { lots = JSON.parse(localStorage.getItem('tc_demo_mix_lot') || '{}'); } catch {}
-    return { ok: true, lots };
+    const qs = u.includes('?') ? new URLSearchParams(u.split('?')[1]) : null;
+    const reqDate = qs?.get('date') || '';
+    const dateKey = reqDate || today;
+    const history = Object.keys(store).sort().reverse().map(date => ({ date, lots: store[date] }));
+    const lots = reqDate ? (store[reqDate] || {}) : (store[today] || (history[0]?.lots) || {});
+    return { ok: true, date: dateKey, today, exact: !!store[dateKey], lots, history };
+  }
+  if (u.startsWith('/api/pickups')) {
+    let list = [];
+    try { list = JSON.parse(localStorage.getItem('tc_demo_pickups') || '[]'); } catch {}
+    const today = getTodayKey();
+    if (m === 'POST') {
+      const dateKey = b?.date || today;
+      const maxSeq = list.filter(p => p.pickup_date === dateKey).reduce((mx, p) => Math.max(mx, p.seq_no || 0), 0);
+      const seq = maxSeq + 1;
+      const ids = Array.isArray(b?.orderIds) ? b.orderIds.map(Number) : [];
+      const now = Date.now();
+      const labels = [];
+      const pid = now;
+      for (const o of D) {
+        if (ids.includes(o.id)) {
+          labels.push(o.label);
+          o.picked_up_at = now;
+          o.pickup_id = pid;
+          o.pickup_seq = seq;
+        }
+      }
+      setStoredDemo(D);
+      const rec = {
+        id: pid, pickup_date: dateKey, seq_no: seq, channel: b?.channel || 'all',
+        note: b?.note || '', order_count: labels.length, order_ids: ids, order_labels: labels,
+        created_by_name: S.user?.display_name || 'Demo', created_at: now
+      };
+      list.unshift(rec);
+      try { localStorage.setItem('tc_demo_pickups', JSON.stringify(list)); } catch {}
+      return { ok: true, pickup: rec };
+    }
+    if (m === 'DELETE') {
+      const pid = +parts[3];
+      list = list.filter(p => p.id !== pid);
+      for (const o of D) if (o.pickup_id === pid) { o.picked_up_at = null; o.pickup_id = null; o.pickup_seq = null; }
+      setStoredDemo(D);
+      try { localStorage.setItem('tc_demo_pickups', JSON.stringify(list)); } catch {}
+      return { ok: true };
+    }
+    return { ok: true, today, pickups: list };
   }
   if (u.startsWith('/api/notifications')) return [];
   if (u.includes('/remind')) {
     const id = +parts[3];
     const o = D.find(x => x.id === id);
+    if (m === 'DELETE') {
+      if (o) { o.reminded_at = null; o.reminded_by = null; setStoredDemo(D); }
+      return { ok: true };
+    }
     const mgr = S.user?.display_name || 'Quản lý';
     const cust = o?.customer || o?.label || 'đơn hàng';
     const dateStr = new Date(o?.created_at || Date.now()).toLocaleDateString('vi-VN');
-    return { ok: true, message: `${mgr} đã nhắc nhở về đơn hàng của khách hàng ${cust} ngày ${dateStr}` };
+    const now = Date.now();
+    if (o) { o.reminded_at = now; o.reminded_by = mgr; setStoredDemo(D); }
+    return { ok: true, message: `${mgr} đã nhắc nhở về đơn hàng của khách hàng ${cust} ngày ${dateStr}`, reminded_at: now, reminded_by: mgr };
+  }
+  if (u === '/api/orders/batch-delete') {
+    const ids = new Set((b?.ids || []).map(Number));
+    const before = D.length;
+    demoData = D.filter(o => !ids.has(o.id));
+    setStoredDemo(demoData);
+    return { ok: true, count: before - demoData.length };
+  }
+  if (u.endsWith('/check-all')) {
+    const id = +parts[3];
+    const o = D.find(x => x.id === id);
+    if (o) {
+      const done = b?.done ? 1 : 0;
+      o.items.forEach(i => i.done = done);
+      if (!done && o.status === 'done') { o.status = 'open'; o.done_at = null; }
+      setStoredDemo(D);
+    }
+    return { ok: true };
   }
   if (u === '/api/items/batch-lot') {
     const updates = b?.updates || [];
@@ -417,16 +515,29 @@ function demo(u, m, b) {
   if (m === 'GET') return JSON.parse(JSON.stringify(D)).sort((a, c) => c.priority - a.priority || a.created_at - c.created_at);
   const id = +parts[3];
   if (parts[2] === 'orders') {
-    const o = D.find(x => x.id === id);
-    if (b.priority !== undefined) o.priority = b.priority ? 1 : 0;
-    if (b.status === 'done') {
-      o.items.forEach(i => i.done = 1);
-      o.status = 'done';
-      o.done_at = Date.now();
-      o.confirmed_by = S.user ? S.user.id : 1;
-      o.confirmed_by_name = S.user ? S.user.display_name : 'Người đóng hàng';
+    if (m === 'DELETE') {
+      demoData = D.filter(x => x.id !== id);
+      setStoredDemo(demoData);
+      return { ok: true };
     }
-    setStoredDemo(D);
+    const o = D.find(x => x.id === id);
+    if (o) {
+      if (b.priority !== undefined) o.priority = b.priority ? 1 : 0;
+      if (b.packer_note !== undefined) {
+        o.packer_note = String(b.packer_note || '').trim();
+        o.packer_note_by = o.packer_note ? (S.user?.display_name || 'Demo') : '';
+        o.packer_note_at = o.packer_note ? Date.now() : null;
+      }
+      if (b.status === 'done') {
+        o.items.forEach(i => i.done = 1);
+        o.status = 'done';
+        o.done_at = Date.now();
+        o.confirmed_by = S.user ? S.user.id : 1;
+        o.confirmed_by_name = S.user ? S.user.display_name : 'Người đóng hàng';
+      }
+      setStoredDemo(D);
+      return { ok: true, packer_note: o.packer_note, packer_note_by: o.packer_note_by, packer_note_at: o.packer_note_at };
+    }
   } else {
     for (const o of D) for (const i of o.items) if (i.id === id) {
       if (b.done !== undefined) i.done = b.done ? 1 : 0;
@@ -469,7 +580,7 @@ function matchDate(ts) {
 function matchQuery(o) {
   const q = S.q.trim().toLowerCase();
   if (!q) return true;
-  const hay = [o.label, o.customer, o.phone, o.note, o.address, o.salesperson, o.confirmed_by_name, ...(o.items||[]).map(i => i.name + ' ' + i.sku)].join(' ').toLowerCase();
+  const hay = [o.label, o.customer, o.phone, o.note, o.packer_note, o.address, o.salesperson, o.confirmed_by_name, ...(o.items||[]).map(i => i.name + ' ' + i.sku)].join(' ').toLowerCase();
   return hay.includes(q);
 }
 
@@ -483,12 +594,28 @@ function preserveScroll(fn) {
   });
 }
 
+function updatePickupTodayBadge() {
+  const badge = $('#pickup-today-cnt');
+  if (!badge) return;
+  const today = getTodayKey();
+  const cnt = (S.pickups || []).filter(p => p.pickup_date === today).length;
+  badge.textContent = cnt;
+  badge.style.display = cnt > 0 ? 'inline-flex' : 'none';
+}
+
 async function load(soft) {
   const prevOpen = S.open;
   const orders = await api('/api/orders');
   if (!Array.isArray(orders)) return;
   S.orders = orders;
   S.status = await api('/api/status').catch(() => null);
+  try {
+    const pk = await api('/api/pickups');
+    if (pk && Array.isArray(pk.pickups)) {
+      S.pickups = pk.pickups;
+      updatePickupTodayBadge();
+    }
+  } catch {}
   if (prevOpen && !S.orders.find(x => x.id === prevOpen)) S.open = null;
 
   // Phát hiện đơn mới và thông báo (cho người đóng hàng)
@@ -497,14 +624,55 @@ async function load(soft) {
   if (soft) preserveScroll(render); else render();
 }
 
+function matchPrepSource(o, mode) {
+  if (mode === 'tiktok') return isTikTokOrder(o);
+  if (mode === 'shopee') return o.source === 'shopee';
+  if (mode === 'tt_sp') return isTikTokOrder(o) || o.source === 'shopee';
+  return true;
+}
+
 function render() {
   // Tính toán số lượng cần chuẩn bị theo quy tắc:
   // - Nếu có đơn được chọn: tính cho các đơn đã chọn (đang open)
   // - Nếu không chọn đơn: tính cho tất cả đơn đang open
+  // - Lọc theo tab nguồn ở sidebar: Tất cả / TikTok + Shopee / TikTok / Shopee
   const hasSelection = S.selected.size > 0;
-  const prepOrders = hasSelection
+  const basePrepOrders = hasSelection
     ? S.orders.filter(o => S.selected.has(o.id) && o.status === 'open')
     : S.orders.filter(o => o.status === 'open');
+
+  const prepCounts = {
+    all: basePrepOrders.length,
+    tt_sp: basePrepOrders.filter(o => matchPrepSource(o, 'tt_sp')).length,
+    tiktok: basePrepOrders.filter(o => matchPrepSource(o, 'tiktok')).length,
+    shopee: basePrepOrders.filter(o => matchPrepSource(o, 'shopee')).length
+  };
+
+  const prepTabsEl = $('#prep-tabs');
+  if (prepTabsEl) {
+    const defs = [
+      ['all', 'Tất cả'],
+      ['tt_sp', 'TikTok + Shopee'],
+      ['tiktok', 'TikTok'],
+      ['shopee', 'Shopee']
+    ];
+    prepTabsEl.innerHTML = defs.map(([k, lbl]) =>
+      `<button class="prep-tab ${S.prepSource === k ? 'on' : ''}" data-prep-src="${k}">${lbl} <span>${prepCounts[k]}</span></button>`
+    ).join('');
+  }
+
+  const prepDescEl = $('#prep-desc');
+  if (prepDescEl) {
+    const descMap = {
+      all: 'Tổng số chưa đóng · Tất cả đơn',
+      tt_sp: 'Tổng số chưa đóng · TikTok + Shopee',
+      tiktok: 'Tổng số chưa đóng · Chỉ đơn TikTok',
+      shopee: 'Tổng số chưa đóng · Chỉ đơn Shopee'
+    };
+    prepDescEl.textContent = (hasSelection ? `Đang lọc ${basePrepOrders.length} đơn chọn · ` : '') + (descMap[S.prepSource] || descMap.all);
+  }
+
+  const prepOrders = basePrepOrders.filter(o => matchPrepSource(o, S.prepSource));
 
   // Khởi tạo bản đồ các loại sản phẩm làm từ Sá (gồm 8 loại chủ lực và các loại khác)
   const saMap = new Map();
@@ -687,8 +855,17 @@ function render() {
   if (S.tab === 'done') {
     list.sort((a, b) => (b.done_at || b.created_at) - (a.done_at || a.created_at));
   } else {
-    list.sort((a, b) => (b.priority ? 1 : 0) - (a.priority ? 1 : 0) || a.created_at - b.created_at);
+    // Ghim các đơn được nhắc nhở lên đầu, sau đó ưu tiên, sau đó theo thời gian tạo
+    list.sort((a, b) => {
+      const ar = a.reminded_at ? 1 : 0, br = b.reminded_at ? 1 : 0;
+      if (br !== ar) return br - ar;
+      if (ar && br && b.reminded_at !== a.reminded_at) return b.reminded_at - a.reminded_at;
+      const ap = a.priority ? 1 : 0, bp = b.priority ? 1 : 0;
+      if (bp !== ap) return bp - ap;
+      return a.created_at - b.created_at;
+    });
   }
+  S.lastFilteredIds = list.map(o => o.id);
 
   const emptyMsg = S.tab === 'done'
     ? (S.filter !== 'all' || S.q || S.date !== 'all' ? 'Không có đơn đã xong nào khớp bộ lọc' : 'Chưa có đơn nào hoàn tất')
@@ -705,14 +882,17 @@ function render() {
     const isSel = S.selected.has(o.id);
     const isDone = o.status === 'done';
     const isOvernight = isOvernightOrder(o.created_at);
+    const isReminded = Boolean(o.reminded_at) && !isDone;
 
-    return `<div class="card ${o.priority ? 'pri' : ''} ${isDone ? 'fin' : ''} ${isSel ? 'selected' : ''} ${isOvernight && !isDone ? 'overnight' : ''}" data-id="${o.id}">
+    return `<div class="card ${o.priority ? 'pri' : ''} ${isDone ? 'fin' : ''} ${isSel ? 'selected' : ''} ${isOvernight && !isDone ? 'overnight' : ''} ${isReminded ? 'reminded' : ''}" data-id="${o.id}">
       <div class="h">
         <button class="sel-btn ${isSel ? 'on' : ''}" data-sel="${o.id}" aria-label="Chọn đơn">
           ${isSel ? IC_CHK : ''}
         </button>
         <div class="h-info">
-          <div class="code" ${isOvernight && !isDone ? 'style="color:#dc2626;font-weight:800"' : ''}>${esc(o.label)}</div>
+          <div class="code" ${isOvernight && !isDone ? 'style="color:#dc2626;font-weight:800"' : ''}>
+            ${isReminded ? '<span class="remind-pin-ico" title="Đơn nhắc nhở — đã ghim lên đầu">📌🔔</span> ' : ''}${esc(o.label)}
+          </div>
           <div class="cust">${esc(o.customer)}</div>
         </div>
         ${isManager && !isDone ? `<button class="remind-btn" data-remind="${o.id}" title="Nhắc nhở đơn này">🔔 Nhắc nhở</button>` : ''}
@@ -720,18 +900,22 @@ function render() {
         <button class="star ${o.priority ? 'on' : ''}" data-star="${o.id}" aria-label="Ưu tiên">${IC_FLAG}</button>
       </div>
       <div class="meta">
+        ${isReminded ? `<span class="tag tag-remind" title="Nhắc nhở bởi ${esc(o.reminded_by || 'Quản lý')} lúc ${fmtDateTime(o.reminded_at)}">📌🔔 NHẮC NHỞ${o.reminded_by ? ' · ' + esc(o.reminded_by) : ''}</span>` : ''}
         <span class="tag ${o.source}">${SRC[o.source] || o.source}</span>
         ${isOvernight && !isDone ? '<span class="tag tag-red">ĐƠN ĐÊM 18H-7H30</span>' : ''}
         ${o.priority && !isDone ? '<span class="tag pri">ƯU TIÊN</span>' : ''}
         ${isDone ? '<span class="tag ok">HOÀN TẤT</span>' : ''}
+        ${isDone && o.picked_up_at ? `<span class="tag tag-pickup">🚚 Shipper đã lấy${o.pickup_seq ? ' · Đợt ' + o.pickup_seq : ''}</span>` : ''}
         <span class="ago">${isDone ? (o.done_at ? 'Xong ' + ago(o.done_at) : ago(o.created_at)) : ago(o.created_at)}</span>
       </div>
+      ${o.packer_note ? `<div class="card-pnote">📝 <b>Ghi chú kho:</b> ${esc(o.packer_note)}</div>` : ''}
       ${phoneHtml || money ? `<div class="extra">${phoneHtml}${phoneHtml && money ? ' · ' : ''}${money ? '<b>' + money + '</b>' : ''}</div>` : ''}
       <div class="names">${todo || 'Đã xong hết'}</div>
       ${isDone ? `
         <div class="done-details">
           <span>🕒 Hoàn tất: <b>${fmtDateTime(o.done_at || o.created_at)}</b> (${ago(o.done_at || o.created_at)})</span>
           ${o.confirmed_by_name ? `<span>👤 Người đóng: <b>${esc(o.confirmed_by_name)}</b></span>` : ''}
+          ${o.picked_up_at ? `<span>🚚 Shipper lấy: <b>${fmtDateTime(o.picked_up_at)}</b>${o.pickup_seq ? ` (Đợt ${o.pickup_seq})` : ''}</span>` : ''}
         </div>
       ` : `
         <div class="bar"><i style="width:${t ? d / t * 100 : 0}%"></i></div>
@@ -753,29 +937,65 @@ function renderModal() {
   const isManager = S.user && (S.user.role === 'manager' || S.user.role === 'admin');
   const isAdmin = S.user && S.user.role === 'admin';
   const isDone = o.status === 'done';
+  const isReminded = Boolean(o.reminded_at) && !isDone;
 
   $('#sheet').innerHTML = `
     <header>
       <button class="btn" data-close="1">‹ Quay lại</button>
-      <h3>${esc(o.label)} <span class="tag ${o.source}" style="vertical-align:middle">${SRC[o.source] || o.source}</span>
+      <h3>${isReminded ? '<span class="remind-pin-ico">📌🔔</span> ' : ''}${esc(o.label)} <span class="tag ${o.source}" style="vertical-align:middle">${SRC[o.source] || o.source}</span>
         <div class="cust" style="font-size:13px;font-weight:400;margin-top:2px">${esc(o.customer)}</div>
       </h3>
       ${isManager && !isDone ? `<button class="remind-btn" data-remind="${o.id}">🔔 Nhắc nhở đơn này</button>` : ''}
       <button class="btn s ${o.priority ? 'on' : ''}" data-star="${o.id}">${IC_FLAG}<span>${o.priority ? 'Đã ưu tiên' : 'Đánh ưu tiên'}</span></button>
     </header>
+    ${isReminded ? `
+      <div class="remind-banner">
+        <span>📌🔔 <b>Đơn được nhắc nhở</b> bởi <b>${esc(o.reminded_by || 'Quản lý')}</b> lúc ${fmtDateTime(o.reminded_at)}</span>
+        ${isManager ? `<button class="batch-link" data-unremind="${o.id}" style="margin-left:auto;color:#92400e">Bỏ ghim</button>` : ''}
+      </div>
+    ` : ''}
     ${isDone ? `
       <div class="done-banner">
         <span>✅ Đã hoàn tất lúc <b>${fmtDateTime(o.done_at || o.created_at)}</b> (${ago(o.done_at || o.created_at)})</span>
         ${o.confirmed_by_name ? `<span>· Người đóng hàng: <b>${esc(o.confirmed_by_name)}</b></span>` : ''}
+        ${o.picked_up_at ? `<span>· 🚚 Shipper đã lấy lúc <b>${fmtDateTime(o.picked_up_at)}</b>${o.pickup_seq ? ` (Đợt ${o.pickup_seq})` : ''}</span>` : ''}
       </div>
     ` : ''}
-    ${o.note ? `<div class="note"><b>Ghi chú:</b> ${esc(o.note)}</div>` : ''}
+    ${o.note ? `<div class="note"><b>Ghi chú đơn (Odoo):</b> ${esc(o.note)}</div>` : ''}
+    <div class="packer-note-box">
+      <div class="pnote-head">
+        <b>📝 Ghi chú kho / Hẹn ngày giao</b>
+        ${o.packer_note_by ? `<small>Cập nhật bởi <b>${esc(o.packer_note_by)}</b>${o.packer_note_at ? ' · ' + fmtDateTime(o.packer_note_at) : ''}</small>` : ''}
+      </div>
+      <div class="pnote-presets">
+        <label class="pnote-date-btn" title="Chọn ngày giao dự kiến">
+          📅 Chọn ngày giao
+          <input type="date" id="pnote-date-pick">
+        </label>
+        <button type="button" class="pnote-chip" data-pnote-preset="Hẹn giao ngày mai">Hẹn giao ngày mai</button>
+        <button type="button" class="pnote-chip" data-pnote-preset="Chờ sản xuất thêm">Chờ hàng</button>
+        <button type="button" class="pnote-chip" data-pnote-preset="Đã đóng xong chờ giao">Chờ giao</button>
+      </div>
+      <div class="pnote-form">
+        <input type="text" id="packer-note-inp" value="${esc(o.packer_note || '')}" placeholder="Vd: Ngày 03/12 sẽ giao, khách hẹn lấy chiều..." autocomplete="off">
+        <button class="btn p" data-save-pnote="${o.id}">Lưu ghi chú</button>
+      </div>
+    </div>
     <div class="info-row">
       ${o.phone ? `<span>📞 <a href="tel:${esc(o.phone)}">${esc(o.phone)}</a></span>` : ''}
       ${money ? `<span>💰 <b>${money}</b></span>` : ''}
       ${o.salesperson ? `<span>👤 ${esc(o.salesperson)}</span>` : ''}
       ${o.address ? `<span>📍 ${esc(o.address)}</span>` : ''}
     </div>
+    ${!isDone && t > 0 ? `
+      <div class="quick-chk-bar">
+        <span>Tiến độ đóng hàng: <b>${d}/${t} món</b></span>
+        <div class="quick-chk-actions">
+          ${d < t ? `<button class="btn quick-chk-btn" data-check-all="${o.id}" data-v="1">✓ Tick nhanh tất cả (${t} món)</button>` : ''}
+          ${d > 0 ? `<button class="batch-link" data-check-all="${o.id}" data-v="0">Bỏ tick hết</button>` : ''}
+        </div>
+      </div>
+    ` : ''}
     <div class="cols lbl"><span>Sản phẩm / số lượng</span><span>Mã lô</span></div>
     <div id="items">${o.items.map(i => {
       const sug = getLotSuggestions(i.sku, i.lot);
@@ -815,6 +1035,8 @@ function openOrder(id) { S.open = id; history.pushState({m: 1}, ''); renderModal
 function closeOrder() { if (history.state && history.state.m) history.back(); else { S.open = null; render(); } }
 window.addEventListener('popstate', () => {
   if (S.batchOpen) closeBatchModal();
+  if (S.mixOpen) closeMixModal();
+  if (S.pickupOpen) closePickupModal();
   if (S.open) { S.open = null; render(); }
 });
 
@@ -829,6 +1051,7 @@ function renderBatchBar(filteredList) {
     bar.classList.remove('on');
     return;
   }
+  const isAdmin = S.user && S.user.role === 'admin';
   bar.classList.add('on');
   bar.innerHTML = `
     <div class="batch-bar-inner">
@@ -838,10 +1061,18 @@ function renderBatchBar(filteredList) {
         <button class="batch-link" data-batch-all="1">Chọn tất cả (${filteredList.length})</button>
         <button class="batch-link" data-batch-clear="1">Bỏ chọn</button>
       </div>
-      <button class="btn p batch-btn" data-batch-open="1">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
-        <span>Đánh mã lô</span>
-      </button>
+      <div class="batch-actions">
+        ${isAdmin ? `
+          <button class="btn btn-del-order batch-btn" data-batch-delete="1" title="Xóa vĩnh viễn các đơn đã chọn">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            <span>Xóa (${S.selected.size})</span>
+          </button>
+        ` : ''}
+        <button class="btn p batch-btn" data-batch-open="1">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+          <span>Đánh mã lô</span>
+        </button>
+      </div>
     </div>
   `;
 }
@@ -941,45 +1172,96 @@ function closeBatchModal() {
   if (m) m.classList.remove('on');
 }
 
-/* ---- MIX 8 VỊ MODAL ---- */
-async function openMixModal() {
+/* ---- MIX 8 VỊ MODAL (CÓ LƯU TRỮ LỊCH SỬ CÁC NGÀY CŨ) ---- */
+function formatMixStr(lots = {}) {
+  const parts = [];
+  FRUIT_8_KEYS.forEach(f => {
+    if (lots[f.id]) parts.push(`${f.short}: ${lots[f.id]}`);
+  });
+  return parts.join(', ');
+}
+
+async function openMixModal(targetDate) {
   const m = $('#mix-modal');
   if (!m) return;
   m.classList.add('on');
   S.mixOpen = true;
+  const today = getTodayKey();
+  S.mixDate = targetDate || today;
 
   let lots = {};
+  let exact = false;
+  let history = [];
   try {
-    const res = await api('/api/mix-lot');
-    if (res && res.lots) lots = res.lots;
+    const res = await api('/api/mix-lot?date=' + encodeURIComponent(S.mixDate));
+    if (res) {
+      lots = res.lots || {};
+      exact = Boolean(res.exact);
+      history = Array.isArray(res.history) ? res.history : [];
+    }
   } catch {}
+  S.mixHistory = history;
+
+  const isToday = S.mixDate === today;
 
   $('#mix-sheet').innerHTML = `
     <header>
       <button class="btn" data-mix-close="1">‹ Quay lại</button>
-      <h3>Mã Lô MIX 8 Vị Hôm Nay
+      <h3>Mã Lô MIX 8 Vị
         <div class="cust" style="font-size:12.5px;font-weight:400;margin-top:2px">
-          Ngày ${new Date().toLocaleDateString('vi-VN')} · Nhập mã lô cho 8 loại trái cây cuộn
+          ${isToday ? 'Hôm nay ' : 'Ngày '}${fmtDateKey(S.mixDate)} ${exact ? '· Đã lưu' : '· Chưa nhập cho ngày này'}
         </div>
       </h3>
+      <div class="mix-date-wrap">
+        <input type="date" id="mix-date-picker" value="${esc(S.mixDate)}" max="${esc(today)}">
+      </div>
     </header>
-    <div class="note" style="margin:12px 16px 0">
-      <b>Lưu ý:</b> Lưu mã lô cho 8 loại trái cây cuộn mỗi ngày (điều, đậu, SR, mè, khóm, me, MC, xoài). Dùng để kiểm soát và tự động điền mã lô cho các sản phẩm Mix 8 vị.
-    </div>
-    <div class="mix-grid">
-      ${FRUIT_8_KEYS.map(f => `
-        <div class="mix-box">
-          <label>${esc(f.name)} (${esc(f.short)})</label>
-          <input type="text" class="mix-input" data-mix-key="${esc(f.id)}" data-short="${esc(f.short)}" value="${esc(lots[f.id] || '')}" placeholder="vd: 20/6" autocomplete="off">
+    <div class="mix-scroll-body">
+      <div class="note" style="margin:12px 16px 0">
+        <b>Lưu ý:</b> Lưu mã lô cho 8 loại trái cây cuộn mỗi ngày (điều, đậu, SR, mè, khóm, me, MC, xoài). Toàn bộ các ngày cũ được lưu trữ bên dưới để tra cứu hoặc sao chép lại bất kỳ lúc nào.
+      </div>
+      <div class="mix-grid">
+        ${FRUIT_8_KEYS.map(f => `
+          <div class="mix-box">
+            <label>${esc(f.name)} (${esc(f.short)})</label>
+            <input type="text" class="mix-input" data-mix-key="${esc(f.id)}" data-short="${esc(f.short)}" value="${esc(lots[f.id] || '')}" placeholder="vd: 20/6" autocomplete="off">
+          </div>
+        `).join('')}
+      </div>
+      <div class="mix-summary">
+        <b>Chuỗi mã lô MIX (${fmtDateKey(S.mixDate)}):</b> <span id="mix-preview-str" style="font-weight:600;color:var(--pri)"></span>
+      </div>
+      <div class="mix-history-sec">
+        <div class="mix-history-head">
+          <b>📚 Lịch sử mã lô MIX các ngày đã lưu (${history.length})</b>
         </div>
-      `).join('')}
-    </div>
-    <div class="mix-summary">
-      <b>Chuỗi mã lô MIX:</b> <span id="mix-preview-str" style="font-weight:600;color:var(--pri)"></span>
+        <div class="mix-history-list" id="mix-history-list">
+          ${history.length ? history.map(h => {
+            const s = formatMixStr(h.lots);
+            const active = h.date === S.mixDate;
+            return `
+              <div class="mix-hist-row ${active ? 'active' : ''}">
+                <div class="mix-hist-info">
+                  <div class="mix-hist-date">
+                    <b>${fmtDateKey(h.date)}</b>
+                    ${h.date === today ? '<span class="tag ok">Hôm nay</span>' : ''}
+                    ${active ? '<span class="tag pri">Đang xem</span>' : ''}
+                  </div>
+                  <div class="mix-hist-str">${s ? esc(s) : '<i>(Trống)</i>'}</div>
+                </div>
+                <div class="mix-hist-actions">
+                  ${!active ? `<button class="btn" data-mix-load="${esc(h.date)}">Xem / Sửa</button>` : ''}
+                  ${!active ? `<button class="btn" data-mix-copy="${esc(h.date)}" title="Chép các mã lô ngày này vào form đang mở">Chép vào form</button>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('') : '<div style="color:var(--mute);font-size:13px;padding:12px 0">Chưa có ngày nào được lưu</div>'}
+        </div>
+      </div>
     </div>
     <div class="foot">
-      <button class="btn" data-mix-close="1">Hủy</button>
-      <button class="btn p" data-mix-save="1" style="margin-left:auto">Lưu mã lô MIX hôm nay</button>
+      <button class="btn" data-mix-close="1">Đóng</button>
+      <button class="btn p" data-mix-save="1" style="margin-left:auto">Lưu mã lô ngày ${fmtDateKey(S.mixDate)}</button>
     </div>
   `;
   updateMixPreview();
@@ -1010,9 +1292,171 @@ async function saveMixLots() {
     const val = inp.value.trim();
     if (val) lots[inp.dataset.mixKey] = val;
   });
-  await api('/api/mix-lot', 'POST', { lots });
-  toast('Đã lưu mã lô MIX 8 vị hôm nay');
-  closeMixModal();
+  const dateKey = S.mixDate || getTodayKey();
+  await api('/api/mix-lot', 'POST', { date: dateKey, lots });
+  toast(`Đã lưu mã lô MIX ngày ${fmtDateKey(dateKey)}`);
+  await openMixModal(dateKey);
+}
+
+/* ---- MODAL SHIPPER LẤY HÀNG TRONG NGÀY (NHIỀU ĐỢT) ---- */
+let pickupSelectedIds = new Set();
+
+function closePickupModal() {
+  S.pickupOpen = false;
+  const m = $('#pickup-modal');
+  if (m) m.classList.remove('on');
+}
+
+function getUnpickedDoneOrders(channel = 'all') {
+  return S.orders
+    .filter(o => {
+      if (o.status !== 'done' || o.picked_up_at) return false;
+      if (channel === 'tiktok') return isTikTokOrder(o);
+      if (channel === 'shopee') return o.source === 'shopee';
+      if (channel === 'odoo') return !isTikTokOrder(o) && o.source !== 'shopee';
+      return true;
+    })
+    .sort((a, b) => (b.done_at || b.created_at) - (a.done_at || a.created_at));
+}
+
+async function openPickupModal(preserveSelection = false) {
+  const m = $('#pickup-modal');
+  if (!m) return;
+  m.classList.add('on');
+  S.pickupOpen = true;
+
+  try {
+    const res = await api('/api/pickups');
+    if (res && Array.isArray(res.pickups)) {
+      S.pickups = res.pickups;
+      updatePickupTodayBadge();
+    }
+  } catch {}
+
+  if (!preserveSelection) {
+    const candidates = getUnpickedDoneOrders(S.pickupChannel);
+    pickupSelectedIds = new Set(candidates.map(o => o.id));
+  }
+  renderPickupModal();
+}
+
+function renderPickupModal() {
+  const today = getTodayKey();
+  const todayPickups = (S.pickups || []).filter(p => p.pickup_date === today);
+  const nextSeq = todayPickups.reduce((mx, p) => Math.max(mx, p.seq_no || 0), 0) + 1;
+  const candidates = getUnpickedDoneOrders(S.pickupChannel);
+  const isAdmin = S.user && S.user.role === 'admin';
+
+  const channelLabel = k => ({ all: 'Tất cả', tiktok: 'TikTok', shopee: 'Shopee', odoo: 'Khác' }[k] || k);
+
+  let histList = S.pickups || [];
+  if (S.pickupFilterDate === 'today') {
+    histList = histList.filter(p => p.pickup_date === today);
+  } else if (S.pickupFilterDate !== 'all' && /^\d{4}-\d{2}-\d{2}$/.test(S.pickupFilterDate)) {
+    histList = histList.filter(p => p.pickup_date === S.pickupFilterDate);
+  }
+
+  $('#pickup-sheet').innerHTML = `
+    <header>
+      <button class="btn" data-pickup-close="1">‹ Quay lại</button>
+      <h3>🚚 Shipper Lấy Hàng Trong Ngày
+        <div class="cust" style="font-size:12.5px;font-weight:400;margin-top:2px">
+          Hôm nay ${fmtDateKey(today)} · Đã lấy <b>${todayPickups.length}</b> đợt (hỗ trợ ghi nhận nhiều lần/ngày)
+        </div>
+      </h3>
+    </header>
+    <div class="pickup-body">
+      <div class="pickup-new-box">
+        <div class="pickup-sec-title">
+          <b>Ghi nhận đợt lấy hàng mới · Đợt ${nextSeq} (Hôm nay)</b>
+        </div>
+        <div class="pickup-channels">
+          ${[['all', 'Tất cả'], ['tiktok', 'TikTok'], ['shopee', 'Shopee'], ['odoo', 'Khác']].map(([k, lbl]) => `
+            <button class="chip ${S.pickupChannel === k ? 'on' : ''}" data-pickup-chan="${k}">${lbl}</button>
+          `).join('')}
+        </div>
+        <input type="text" id="pickup-note-inp" class="pickup-note-inp" placeholder="Ghi chú đợt lấy (vd: Shipper Giao Hàng Nhanh, anh Nam, lấy 14h...)" autocomplete="off">
+        <div class="pickup-cand-head">
+          <span>Đơn đã hoàn tất chưa giao shipper (${candidates.length} đơn · đang chọn <b>${pickupSelectedIds.size}</b>)</span>
+          <div style="display:flex;gap:10px">
+            <button class="batch-link" data-pickup-selall="1">Chọn hết</button>
+            <button class="batch-link" data-pickup-selnone="1">Bỏ chọn</button>
+          </div>
+        </div>
+        <div class="pickup-cand-list">
+          ${candidates.length ? candidates.map(o => {
+            const chk = pickupSelectedIds.has(o.id);
+            return `
+              <label class="pickup-cand-row ${chk ? 'on' : ''}">
+                <input type="checkbox" class="pickup-ord-chk" data-pickup-oid="${o.id}" ${chk ? 'checked' : ''}>
+                <span class="pickup-ord-code">${esc(o.label)}</span>
+                <span class="tag ${o.source}">${SRC[o.source] || o.source}</span>
+                <span class="pickup-ord-cust">${esc(o.customer || '')}</span>
+                <span class="pickup-ord-time">${ago(o.done_at || o.created_at)}</span>
+              </label>
+            `;
+          }).join('') : '<div class="pickup-empty-cand">Không còn đơn hoàn tất nào chưa giao shipper (bạn vẫn có thể bấm xác nhận để lưu lượt shipper đến lấy).</div>'}
+        </div>
+        <button class="btn p pickup-submit-btn" data-pickup-submit="1">
+          🚚 Xác nhận Shipper đã lấy hàng (Đợt ${nextSeq})
+        </button>
+      </div>
+
+      <div class="pickup-hist-box">
+        <div class="pickup-sec-title" style="flex-wrap:wrap;gap:8px">
+          <b>📋 Lịch sử Shipper đã lấy hàng</b>
+          <div class="pickup-hist-filters">
+            <button class="chip ${S.pickupFilterDate === 'today' ? 'on' : ''}" data-pickup-hdate="today">Hôm nay (${todayPickups.length})</button>
+            <button class="chip ${S.pickupFilterDate === 'all' ? 'on' : ''}" data-pickup-hdate="all">Tất cả (${(S.pickups || []).length})</button>
+            <input type="date" id="pickup-hist-picker" value="${/^\d{4}-\d{2}-\d{2}$/.test(S.pickupFilterDate) ? esc(S.pickupFilterDate) : ''}">
+          </div>
+        </div>
+        <div class="pickup-hist-list">
+          ${histList.length ? histList.map(p => `
+            <div class="pickup-hist-row">
+              <div class="pickup-hist-top">
+                <span class="tag ok">Đợt ${p.seq_no}</span>
+                <b>${fmtDateKey(p.pickup_date)}</b>
+                <span class="tag ${p.channel === 'tiktok' ? 'tiktok' : (p.channel === 'shopee' ? 'shopee' : 'odoo')}">${channelLabel(p.channel)}</span>
+                <span style="font-size:12.5px;color:var(--pri);font-weight:700">${p.order_count || 0} đơn</span>
+                <span style="font-size:12px;color:var(--mute);margin-left:auto">🕒 ${fmtDateTime(p.created_at)}</span>
+              </div>
+              <div class="pickup-hist-meta">
+                ${p.created_by_name ? `<span>👤 Xác nhận: <b>${esc(p.created_by_name)}</b></span>` : ''}
+                ${p.note ? `<span>📝 ${esc(p.note)}</span>` : ''}
+              </div>
+              ${p.order_labels && p.order_labels.length ? `
+                <div class="pickup-hist-labels">Đơn: ${p.order_labels.map(l => `<code>${esc(l)}</code>`).join(' ')}</div>
+              ` : ''}
+              ${isAdmin ? `
+                <div style="margin-top:6px;text-align:right">
+                  <button class="batch-link" style="color:#dc2626" data-pickup-del="${p.id}">Xóa đợt này</button>
+                </div>
+              ` : ''}
+            </div>
+          `).join('') : '<div style="color:var(--mute);font-size:13px;padding:16px 0;text-align:center">Chưa có lượt shipper lấy hàng nào được lưu</div>'}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function submitPickup() {
+  const note = ($('#pickup-note-inp')?.value || '').trim();
+  const orderIds = Array.from(pickupSelectedIds);
+  const res = await api('/api/pickups', 'POST', {
+    date: getTodayKey(),
+    channel: S.pickupChannel,
+    note,
+    orderIds
+  });
+  if (res && res.ok) {
+    toast(`Đã lưu Đợt ${res.pickup.seq_no} · Shipper lấy ${res.pickup.order_count} đơn`);
+    await load(true);
+    await openPickupModal(false);
+  } else {
+    toast(res?.error || 'Không thể lưu đợt lấy hàng');
+  }
 }
 
 /* ---- MODAL PHÂN QUYỀN & QUẢN LÝ NGƯỜI DÙNG (DÀNH CHO ADMIN) ---- */
@@ -1132,6 +1576,7 @@ document.addEventListener('click', e => {
   if ((el = q('tab'))) { S.tab = el.dataset.tab; return preserveScroll(render); }
   if ((el = q('filter'))) { S.filter = el.dataset.filter; return preserveScroll(render); }
   if ((el = q('date'))) { S.date = el.dataset.date; return preserveScroll(render); }
+  if ((el = q('prep-src'))) { S.prepSource = el.dataset.prepSrc; return preserveScroll(render); }
   if (q('refresh')) return refresh();
   if (q('reset')) {
     localStorage.removeItem(DEMO_STORE_KEY);
@@ -1146,9 +1591,7 @@ document.addEventListener('click', e => {
     return preserveScroll(render);
   }
   if (q('batch-all')) {
-    let list = S.orders.filter(o => o.status === S.tab && matchDate(o.created_at) && matchQuery(o));
-    if (S.tab === 'open') list = list.filter(o => S.filter === 'all' || (S.filter === 'pri' ? o.priority : o.source === S.filter));
-    list.forEach(o => S.selected.add(o.id));
+    (S.lastFilteredIds || []).forEach(id => S.selected.add(id));
     return preserveScroll(render);
   }
   if (q('batch-clear')) {
@@ -1156,10 +1599,86 @@ document.addEventListener('click', e => {
     return preserveScroll(render);
   }
   if (q('batch-open')) return openBatchModal();
+  if (q('batch-delete')) {
+    const ids = Array.from(S.selected);
+    if (!ids.length) return toast('Chưa chọn đơn hàng nào');
+    const labels = S.orders.filter(o => S.selected.has(o.id)).map(o => o.label).slice(0, 6).join(', ');
+    const more = ids.length > 6 ? ` và ${ids.length - 6} đơn khác` : '';
+    if (!confirm(`Bạn có chắc chắn muốn XÓA VĨNH VIỄN ${ids.length} đơn hàng đã chọn (${labels}${more})?\nThao tác này không thể hoàn tác!`)) return;
+    api('/api/orders/batch-delete', 'POST', { ids }).then(res => {
+      if (res && res.ok) {
+        const delSet = new Set(ids);
+        S.orders = S.orders.filter(o => !delSet.has(o.id));
+        S.selected.clear();
+        if (S.open && delSet.has(S.open)) {
+          S.open = null;
+          $('#modal').classList.remove('on');
+        }
+        toast(`Đã xóa vĩnh viễn ${res.count || ids.length} đơn hàng`);
+        render();
+      } else {
+        toast(res?.error || 'Không thể xóa hàng loạt');
+      }
+    }).catch(err => toast(err.message || 'Lỗi kết nối khi xóa hàng loạt'));
+    return;
+  }
   if (q('batch-close') || t.id === 'batch-modal') return closeBatchModal();
   if (t.closest('#btn-mix')) return openMixModal();
   if (q('mix-close') || t.id === 'mix-modal') return closeMixModal();
   if (q('mix-save')) return saveMixLots();
+  if ((el = q('mix-load'))) {
+    return openMixModal(el.dataset.mixLoad);
+  }
+  if ((el = q('mix-copy'))) {
+    const hist = (S.mixHistory || []).find(h => h.date === el.dataset.mixCopy);
+    if (hist && hist.lots) {
+      document.querySelectorAll('.mix-input').forEach(inp => {
+        inp.value = hist.lots[inp.dataset.mixKey] || '';
+      });
+      updateMixPreview();
+      toast(`Đã chép mã lô ngày ${fmtDateKey(hist.date)} vào form`);
+    }
+    return;
+  }
+
+  // Shipper lấy hàng trong ngày
+  if (t.closest('#btn-pickup')) return openPickupModal();
+  if (q('pickup-close') || t.id === 'pickup-modal') return closePickupModal();
+  if ((el = q('pickup-chan'))) {
+    S.pickupChannel = el.dataset.pickupChan;
+    const candidates = getUnpickedDoneOrders(S.pickupChannel);
+    pickupSelectedIds = new Set(candidates.map(o => o.id));
+    return renderPickupModal();
+  }
+  if (q('pickup-selall')) {
+    getUnpickedDoneOrders(S.pickupChannel).forEach(o => pickupSelectedIds.add(o.id));
+    return renderPickupModal();
+  }
+  if (q('pickup-selnone')) {
+    pickupSelectedIds.clear();
+    return renderPickupModal();
+  }
+  if ((el = q('pickup-hdate'))) {
+    S.pickupFilterDate = el.dataset.pickupHdate;
+    return renderPickupModal();
+  }
+  if (q('pickup-submit')) {
+    return submitPickup().catch(err => toast(err.message || 'Lỗi khi lưu đợt lấy hàng'));
+  }
+  if ((el = q('pickup-del'))) {
+    const pid = +el.dataset.pickupDel;
+    if (!confirm('Bạn có chắc muốn xóa đợt lấy hàng này? Các đơn thuộc đợt sẽ trở lại trạng thái chưa giao shipper.')) return;
+    api('/api/pickups/' + pid, 'DELETE').then(async res => {
+      if (res && res.ok) {
+        toast('Đã xóa đợt lấy hàng');
+        await load(true);
+        await openPickupModal(false);
+      } else {
+        toast(res?.error || 'Không thể xóa đợt lấy hàng');
+      }
+    }).catch(() => toast('Lỗi kết nối'));
+    return;
+  }
 
   // Admin: Mở modal phân quyền & quản lý người dùng
   if (t.closest('#btn-users')) return openUsersModal();
@@ -1278,7 +1797,7 @@ document.addEventListener('click', e => {
     }, { localOnly: true });
   }
 
-  // Quản lý bấm nhắc nhở đơn
+  // Quản lý bấm nhắc nhở đơn (ghim lên đầu + thông báo)
   if ((el = q('remind'))) {
     e.stopPropagation();
     const id = +el.dataset.remind;
@@ -1286,7 +1805,60 @@ document.addEventListener('click', e => {
     if (!o) return;
     return act(async () => {
       const res = await api('/api/orders/' + id + '/remind', 'POST');
-      toast(res.message ? `Đã nhắc nhở: ${res.message}` : 'Đã gửi nhắc nhở');
+      o.reminded_at = res?.reminded_at || Date.now();
+      o.reminded_by = res?.reminded_by || S.user?.display_name || 'Quản lý';
+      toast(res.message ? `Đã nhắc nhở & ghim đầu: ${res.message}` : 'Đã gửi nhắc nhở');
+    }, { localOnly: true });
+  }
+  if ((el = q('unremind'))) {
+    e.stopPropagation();
+    const id = +el.dataset.unremind;
+    const o = S.orders.find(x => x.id === id);
+    if (!o) return;
+    return act(async () => {
+      await api('/api/orders/' + id + '/remind', 'DELETE');
+      o.reminded_at = null;
+      o.reminded_by = null;
+      toast('Đã bỏ ghim nhắc nhở');
+    }, { localOnly: true });
+  }
+
+  // Ghi chú kho / hẹn ngày giao
+  if ((el = q('pnote-preset'))) {
+    const inp = $('#packer-note-inp');
+    if (inp) {
+      const txt = el.dataset.pnotePreset;
+      inp.value = inp.value.trim() ? `${inp.value.trim()} · ${txt}` : txt;
+      inp.focus();
+    }
+    return;
+  }
+  if ((el = q('save-pnote'))) {
+    const id = +el.dataset.savePnote;
+    const o = S.orders.find(x => x.id === id);
+    const inp = $('#packer-note-inp');
+    if (!o || !inp) return;
+    const val = inp.value.trim();
+    return act(async () => {
+      const res = await api('/api/orders/' + id, 'PATCH', { packer_note: val });
+      o.packer_note = res?.packer_note ?? val;
+      o.packer_note_by = res?.packer_note_by ?? (val ? S.user?.display_name : '');
+      o.packer_note_at = res?.packer_note_at ?? (val ? Date.now() : null);
+      toast(val ? 'Đã lưu ghi chú đơn hàng' : 'Đã xóa ghi chú kho');
+    }, { localOnly: true });
+  }
+
+  // Tick nhanh tất cả / bỏ tick tất cả món trong đơn
+  if ((el = q('check-all'))) {
+    const id = +el.dataset.checkAll;
+    const v = +el.dataset.v;
+    const o = S.orders.find(x => x.id === id);
+    if (!o) return;
+    o.items.forEach(i => i.done = v);
+    renderModal();
+    return act(async () => {
+      await api('/api/orders/' + id + '/check-all', 'POST', { done: !!v });
+      toast(v ? `Đã tick hoàn thành tất cả ${o.items.length} món` : 'Đã bỏ tick tất cả món');
     }, { localOnly: true });
   }
 
@@ -1358,9 +1930,40 @@ document.addEventListener('change', e => {
     const sku = e.target.dataset.sku || '';
     setLot(e.target.dataset.lot, e.target.value.trim(), sku).then(() => renderModal());
   }
+  if (e.target.id === 'mix-date-picker' && e.target.value) {
+    openMixModal(e.target.value);
+  }
+  if (e.target.id === 'pnote-date-pick' && e.target.value) {
+    const inp = $('#packer-note-inp');
+    if (inp) {
+      const dateStr = fmtDateKey(e.target.value);
+      const prefix = `Hẹn giao ngày ${dateStr}`;
+      const cur = inp.value.trim();
+      if (/Hẹn giao ngày \d{2}\/\d{2}\/\d{4}/i.test(cur)) {
+        inp.value = cur.replace(/Hẹn giao ngày \d{2}\/\d{2}\/\d{4}/i, prefix);
+      } else {
+        inp.value = cur ? `${prefix} · ${cur}` : prefix;
+      }
+      inp.focus();
+    }
+  }
+  if (e.target.classList && e.target.classList.contains('pickup-ord-chk')) {
+    const oid = +e.target.dataset.pickupOid;
+    if (e.target.checked) pickupSelectedIds.add(oid);
+    else pickupSelectedIds.delete(oid);
+    renderPickupModal();
+  }
+  if (e.target.id === 'pickup-hist-picker' && e.target.value) {
+    S.pickupFilterDate = e.target.value;
+    renderPickupModal();
+  }
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.dataset.lot) e.target.blur();
+  if (e.key === 'Enter' && e.target.id === 'packer-note-inp') {
+    const btn = document.querySelector('[data-save-pnote]');
+    if (btn) btn.click();
+  }
 });
 
 document.addEventListener('input', e => {

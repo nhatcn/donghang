@@ -14,8 +14,9 @@
 <aside>
   <header>
     <h2><img src="/logo.png" alt="Tây Cát"> Cần chuẩn bị</h2>
-    <p>Tổng số chưa đóng, gộp tất cả đơn</p>
+    <p id="prep-desc">Tổng số chưa đóng, gộp tất cả đơn</p>
   </header>
+  <div class="prep-tabs" id="prep-tabs"></div>
   <div class="shead lbl"><span>Sản phẩm</span><span>Số lượng</span></div>
   <div id="sum"></div>
   <div class="sfoot" id="sfoot"></div>
@@ -31,9 +32,14 @@
       <button data-tab="done">Đã xong</button>
     </div>
     <div class="sync" id="sync"></div>
-    <button class="btn" id="btn-mix" title="Nhập và xem mã lô MIX 8 vị hôm nay">
+    <button class="btn" id="btn-mix" title="Nhập và xem lịch sử mã lô MIX 8 vị theo ngày">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.31M14 2v7.31M8.5 2h7M14 9.3a6.5 6.5 0 1 1-4 0"/></svg>
       <span>Lô MIX</span>
+    </button>
+    <button class="btn" id="btn-pickup" title="Ghi nhận & xem lịch sử shipper lấy hàng trong ngày">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="1" y="3" width="15" height="13" rx="1"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+      <span>Shipper lấy hàng</span>
+      <b class="pickup-cnt" id="pickup-today-cnt" style="display:none">0</b>
     </button>
     <button class="btn" id="btn-users" style="display:none" title="Quản lý & Phân quyền tài khoản">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -83,6 +89,7 @@
 <div id="modal"><div class="sheet" id="sheet"></div></div>
 <div id="batch-modal"><div class="sheet" id="batch-sheet"></div></div>
 <div id="mix-modal"><div class="sheet" id="mix-sheet"></div></div>
+<div id="pickup-modal"><div class="sheet" id="pickup-sheet"></div></div>
 <div id="users-modal"><div class="sheet" id="users-sheet"></div></div>
 <div id="toast"></div>
 <script src="/app.js"></script>
