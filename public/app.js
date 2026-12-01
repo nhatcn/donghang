@@ -2208,6 +2208,14 @@ async function init() {
 
   await load();
 
+  // Tự động cập nhật ngay khi mở lại ứng dụng từ chế độ nền trên điện thoại
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !DEMO) {
+      if (document.activeElement?.tagName !== 'INPUT' && !S.open) load(true).catch(() => {});
+      if (S.user) checkNotifications().catch(() => {});
+    }
+  });
+
   // Định kỳ nạp dữ liệu và kiểm tra nhắc nhở
   setInterval(() => {
     if (document.activeElement?.tagName !== 'INPUT' && !DEMO && !S.open) {
@@ -2217,6 +2225,12 @@ async function init() {
       checkNotifications().catch(() => {});
     }
   }, 8000);
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
 }
 
 init();

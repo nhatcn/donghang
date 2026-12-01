@@ -1,0 +1,25 @@
+{
+  "name": "Đóng hàng · Tây Cát",
+  "short_name": "Đóng hàng",
+  "description": "Hệ thống quản lý đóng hàng kho Tây Cát",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f2f5f3",
+  "theme_color": "#0C7C3F",
+  "icons": [
+    {
+      "src": "/logo.png",
+      "sizes": "1042x1042",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/logo.png",
+      "sizes": "1042x1042",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
