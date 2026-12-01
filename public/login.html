@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#0C7C3F">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Đóng hàng">
 <title>Đăng nhập · Hệ thống Đóng Hàng Tây Cát</title>
 <link rel="manifest" href="/manifest.webmanifest">
@@ -20,7 +21,7 @@ body.login-page {
   justify-content: center;
   min-height: 100vh;
   min-height: 100dvh;
-  padding: 24px 16px;
+  padding: calc(20px + env(safe-area-inset-top, 0px)) 16px calc(20px + env(safe-area-inset-bottom, 0px));
   background-color: var(--bg);
   color: var(--text);
   overflow-y: auto;

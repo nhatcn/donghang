@@ -573,6 +573,25 @@ function demo(u, m, b) {
     if (o) { o.reminded_at = now; o.reminded_by = mgr; setStoredDemo(D); }
     return { ok: true, message: `${mgr} đã nhắc nhở về đơn hàng của khách hàng ${cust} ngày ${dateStr}`, reminded_at: now, reminded_by: mgr };
   }
+  if (u === '/api/orders/batch-complete') {
+    const ids = new Set((b?.ids || []).map(Number));
+    const now = Date.now();
+    const uid = S.user ? S.user.id : 1;
+    const uname = S.user ? S.user.display_name : 'Người đóng hàng';
+    const doneIds = [];
+    for (const o of D) {
+      if (ids.has(o.id) && o.status === 'open') {
+        o.items.forEach(i => i.done = 1);
+        o.status = 'done';
+        o.done_at = now;
+        o.confirmed_by = uid;
+        o.confirmed_by_name = uname;
+        doneIds.push(o.id);
+      }
+    }
+    setStoredDemo(D);
+    return { ok: true, count: doneIds.length, ids: doneIds, done_at: now, confirmed_by: uid, confirmed_by_name: uname };
+  }
   if (u === '/api/orders/batch-delete') {
     const ids = new Set((b?.ids || []).map(Number));
     const before = D.length;
@@ -1225,6 +1244,7 @@ function renderBatchBar(filteredList) {
     return;
   }
   const isAdmin = S.user && S.user.role === 'admin';
+  const openSelCount = S.orders.filter(o => S.selected.has(o.id) && o.status === 'open').length;
   bar.classList.add('on');
   bar.innerHTML = `
     <div class="batch-bar-inner">
@@ -1241,10 +1261,16 @@ function renderBatchBar(filteredList) {
             <span>Xóa (${S.selected.size})</span>
           </button>
         ` : ''}
-        <button class="btn p batch-btn" data-batch-open="1">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+        <button class="btn batch-btn" data-batch-open="1" style="border-color:var(--pri);color:var(--pri)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
           <span>Đánh mã lô</span>
         </button>
+        ${openSelCount > 0 ? `
+          <button class="btn p batch-btn" data-batch-complete="1" title="Hoàn tất tất cả đơn đang làm đã chọn">
+            ${IC_CHK}
+            <span>Hoàn tất (${openSelCount})</span>
+          </button>
+        ` : ''}
       </div>
     </div>
   `;
@@ -1773,6 +1799,48 @@ document.addEventListener('click', e => {
     return preserveScroll(render);
   }
   if (q('batch-open')) return openBatchModal();
+  if (q('batch-complete')) {
+    const openSel = S.orders.filter(o => S.selected.has(o.id) && o.status === 'open');
+    if (!openSel.length) return toast('Không có đơn đang làm nào được chọn');
+    const labels = openSel.map(o => o.label).slice(0, 8).join(', ');
+    const more = openSel.length > 8 ? ` (+${openSel.length - 8} đơn khác)` : '';
+    const unfinCount = openSel.filter(o => o.items.some(i => !i.done)).length;
+    const packerName = S.user?.display_name || 'Bạn';
+    let msg = `Xác nhận hoàn tất ${openSel.length} đơn hàng?\n• Đơn: ${labels}${more}\n• Người đóng: ${packerName}`;
+    if (unfinCount > 0) {
+      msg += `\n• Lưu ý: Có ${unfinCount} đơn chưa tick hết món — hệ thống sẽ tự động tick đủ 100% khi hoàn tất.`;
+    }
+    if (!confirm(msg)) return;
+
+    const ids = openSel.map(o => o.id);
+    api('/api/orders/batch-complete', 'POST', { ids }).then(res => {
+      if (res && res.ok) {
+        const doneSet = new Set(res.ids || ids);
+        const doneAt = res.done_at || Date.now();
+        const uid = res.confirmed_by ?? S.user?.id ?? null;
+        const uname = res.confirmed_by_name ?? S.user?.display_name ?? '';
+        for (const o of S.orders) {
+          if (doneSet.has(o.id)) {
+            o.items.forEach(i => i.done = 1);
+            o.status = 'done';
+            o.done_at = doneAt;
+            o.confirmed_by = uid;
+            o.confirmed_by_name = uname;
+          }
+        }
+        S.selected.clear();
+        if (S.open && doneSet.has(S.open)) {
+          S.open = null;
+          $('#modal').classList.remove('on');
+        }
+        toast(`Đã hoàn tất ${res.count || doneSet.size} đơn hàng${uname ? ` (${uname})` : ''}`);
+        render();
+      } else {
+        toast(res?.error || 'Không thể hoàn tất hàng loạt');
+      }
+    }).catch(err => toast(err.message || 'Lỗi kết nối khi hoàn tất hàng loạt'));
+    return;
+  }
   if (q('batch-delete')) {
     const ids = Array.from(S.selected);
     if (!ids.length) return toast('Chưa chọn đơn hàng nào');

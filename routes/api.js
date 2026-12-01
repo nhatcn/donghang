@@ -7,6 +7,7 @@ import {
   setItemDone,
   setAllItemsDone,
   completeOrder,
+  completeOrdersBatch,
   deleteOrder,
   deleteOrdersBatch,
   addNotification,
@@ -99,6 +100,18 @@ r.patch('/orders/:id', (req, res) => {
     completeOrder(id, userId, userName);
   }
   res.json({ ok: true, ...(packerNoteResult || {}) });
+});
+
+// Hoàn tất hàng loạt nhiều đơn hàng cùng lúc (ghi nhận người đóng & done_at)
+r.post('/orders/batch-complete', (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  if (!ids.length) {
+    return res.status(400).json({ ok: false, error: 'Chưa chọn đơn hàng nào để hoàn tất' });
+  }
+  const userId = req.user ? req.user.id : null;
+  const userName = req.user ? req.user.display_name : '';
+  const result = completeOrdersBatch(ids, userId, userName);
+  res.json({ ok: true, ...result });
 });
 
 // Xóa hàng loạt đơn hàng (chỉ dành cho tài khoản Admin)

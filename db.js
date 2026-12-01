@@ -310,6 +310,40 @@ export function deleteOrder(orderId) {
   }
 }
 
+export function completeOrdersBatch(orderIds, userId = null, userName = '') {
+  const ids = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) return { count: 0, ids: [], done_at: null };
+  const placeholders = ids.map(() => '?').join(',');
+  const now = Date.now();
+  db.exec('BEGIN');
+  try {
+    const openRows = db.prepare(`SELECT id FROM orders WHERE id IN (${placeholders}) AND status='open'`).all(...ids);
+    const openIds = openRows.map(r => r.id);
+    if (!openIds.length) {
+      db.exec('COMMIT');
+      return { count: 0, ids: [], done_at: null };
+    }
+    const ph = openIds.map(() => '?').join(',');
+    db.prepare(`UPDATE items SET done=1 WHERE order_id IN (${ph})`).run(...openIds);
+    const res = db.prepare(`
+      UPDATE orders
+      SET status='done', done_at=?, confirmed_by=?, confirmed_by_name=?
+      WHERE id IN (${ph}) AND status='open'
+    `).run(now, userId ? Number(userId) : null, userName || '', ...openIds);
+    db.exec('COMMIT');
+    return {
+      count: Number(res.changes || openIds.length),
+      ids: openIds,
+      done_at: now,
+      confirmed_by: userId ? Number(userId) : null,
+      confirmed_by_name: userName || ''
+    };
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
 export function deleteOrdersBatch(orderIds) {
   const ids = [...new Set((Array.isArray(orderIds) ? orderIds : []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
   if (!ids.length) return 0;

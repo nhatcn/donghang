@@ -20,7 +20,6 @@
   --shadow: 0 1px 3px rgba(0,0,0,.07), 0 4px 16px rgba(0,0,0,.05);
   --shadow-lg: 0 8px 32px rgba(0,0,0,.12), 0 2px 8px rgba(0,0,0,.06);
   box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -44,7 +43,7 @@
 
 /* ===================== RESET ===================== */
 *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
-html, body { height: 100%; margin: 0 }
+html, body { height: 100%; height: 100dvh; margin: 0 }
 body {
   font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   background: var(--bg); color: var(--text); display: flex; overflow: hidden;
@@ -173,13 +172,16 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; background:
 #users-modal {
   position: fixed; inset: 0; background: rgba(0,0,0,.45);
   display: none; align-items: center; justify-content: center; z-index: 100;
-  padding: 16px; box-sizing: border-box;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
 }
 #users-modal.on { display: flex }
 #users-sheet {
   background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
-  max-width: 520px; width: 100%; max-height: 85vh; overflow-y: auto;
-  box-shadow: var(--shadow-lg); padding: 22px; box-sizing: border-box;
+  max-width: 520px; width: 100%;
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  box-shadow: var(--shadow-lg); padding: 20px; box-sizing: border-box;
 }
 .user-item-row {
   display: flex; align-items: center; justify-content: space-between;
@@ -1200,11 +1202,13 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; background:
 @media (max-width: 760px) {
   body { flex-direction: column }
   aside { width: 100%; flex: 1; min-height: 0; border-right: none; box-shadow: none }
+  aside header { padding-top: calc(9px + env(safe-area-inset-top, 0px)) }
   body:not(.v-sum) aside { display: none }
   body.v-sum main { display: none }
   main { min-height: 0 }
   .srow { padding: 7px 12px }
   .srow .n { font-size: 15.5px }
+  .sfoot { padding-bottom: calc(6px + env(safe-area-inset-bottom, 0px)) }
 
   /* Batch bar on mobile */
   #batch-bar {
@@ -1219,6 +1223,7 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; background:
 
   #batch-modal, #mix-modal, #pickup-modal { padding: 0 }
   .batch-it { grid-template-columns: 1fr; gap: 6px; padding: 8px 10px }
+  .pickup-body { padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px)) }
 
   /* Bottom nav */
   #bnav {
@@ -1242,8 +1247,12 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; background:
   #bnav button.on { color: var(--pri); box-shadow: inset 0 2px 0 var(--pri) }
   #bnav button.on b { background: var(--pri2); color: var(--pri) }
 
-  /* Top bar: ultra-compact 2-row on mobile */
-  .top { padding: 5px 8px; gap: 5px; flex-wrap: wrap }
+  /* Top bar: ultra-compact 2-row on mobile + safe-area top */
+  .top {
+    padding: calc(6px + env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) 5px max(8px, env(safe-area-inset-left, 0px));
+    gap: 5px;
+    flex-wrap: wrap;
+  }
   .brand { order: 1; flex: none; min-width: 0; gap: 0; margin-right: 0 }
   .brand img { width: 24px; height: 24px }
   .brand h1 { display: none }
@@ -1289,10 +1298,17 @@ main { flex: 1; display: flex; flex-direction: column; min-width: 0; background:
   #grid { grid-template-columns: 1fr; padding: 5px 8px 12px; gap: 6px }
   .card { padding: 7px 9px }
 
-  /* Modal */
+  /* Modal (tôn trọng safe-area-inset-top & bottom khi mở toàn màn hình PWA) */
   #modal { padding: 0 }
-  .sheet { width: 100%; height: 100%; max-height: 100%; border-radius: 0 }
-  .sheet header { padding: 6px 8px; gap: 5px; flex-wrap: nowrap }
+  .sheet {
+    width: 100%; height: 100%; height: 100dvh; max-height: 100%;
+    border-radius: 0;
+  }
+  .sheet header {
+    padding: calc(8px + env(safe-area-inset-top, 0px)) max(10px, env(safe-area-inset-right, 0px)) 7px max(10px, env(safe-area-inset-left, 0px));
+    gap: 5px;
+    flex-wrap: nowrap;
+  }
   .sheet h3 { font-size: 13.5px; min-width: 0 }
   .sheet header .btn { padding: 4px 8px; min-height: 30px; font-size: 11.5px }
   .sheet header .btn.s span { display: none }
