@@ -239,9 +239,15 @@ function speakNewOrder(o) {
     speakMessage('Có đơn TikTok mới');
     return;
   }
+  if (o?.source === 'shopee') {
+    speakMessage('Có đơn Shopee mới');
+    return;
+  }
   const name = (o?.customer || o?.label || 'khách hàng').trim() || 'khách hàng';
   speakMessage(`Đã có đơn mới của khách hàng ${name}`);
 }
+
+let notifyStreak = { tt: 0, sp: 0, at: 0, timers: [] };
 
 function notifyNewOrders(newOrders) {
   // Người quản lý và Admin KHÔNG nhận chuông/TTS đơn mới
@@ -271,23 +277,80 @@ function notifyNewOrders(newOrders) {
     }
   }
 
-  // Các đơn sau 7h30 sáng nay đọc và thông báo bình thường
+  // Các đơn thông thường: gộp các đơn TikTok / Shopee liên tục thành "Có N đơn TikTok/Shopee mới"
   if (regularOrders.length > 0) {
     if (overnightOrders.length === 0) playAlertSound();
     const startDelay = overnightOrders.length > 0 ? 3500 : 0;
-    regularOrders.forEach((o, idx) => {
-      setTimeout(() => speakNewOrder(o), startDelay + idx * 3500);
-    });
 
-    // Thông báo hệ thống
+    // Hủy các timer đọc cũ nếu đơn tiếp tục về liên tục
+    notifyStreak.timers.forEach(id => clearTimeout(id));
+    notifyStreak.timers = [];
+
+    const now = Date.now();
+    const isConsecutive = (now - notifyStreak.at) <= 20000;
+    if (!isConsecutive) {
+      notifyStreak.tt = 0;
+      notifyStreak.sp = 0;
+    }
+
+    const ttOrders = regularOrders.filter(o => isTikTokOrder(o));
+    const spOrders = regularOrders.filter(o => !isTikTokOrder(o) && o.source === 'shopee');
+    const otherOrders = regularOrders.filter(o => !isTikTokOrder(o) && o.source !== 'shopee');
+
+    notifyStreak.tt += ttOrders.length;
+    notifyStreak.sp += spOrders.length;
+    notifyStreak.at = now;
+
+    const batchMsgs = [];
+    if (ttOrders.length > 0) {
+      const nTt = notifyStreak.tt;
+      batchMsgs.push(nTt > 1 ? `Có ${nTt} đơn TikTok mới` : 'Có đơn TikTok mới');
+    }
+    if (spOrders.length > 0) {
+      const nSp = notifyStreak.sp;
+      batchMsgs.push(nSp > 1 ? `Có ${nSp} đơn Shopee mới` : 'Có đơn Shopee mới');
+    }
+
+    let delayOffset = startDelay;
+    if (batchMsgs.length > 0) {
+      const groupedText = batchMsgs.join(', ');
+      const tid = setTimeout(() => speakMessage(groupedText), delayOffset);
+      notifyStreak.timers.push(tid);
+      delayOffset += 3500;
+    }
+
+    if (otherOrders.length > 2) {
+      const tid = setTimeout(() => speakMessage(`Có ${otherOrders.length} đơn hàng mới`), delayOffset);
+      notifyStreak.timers.push(tid);
+    } else {
+      otherOrders.forEach((o, idx) => {
+        const tid = setTimeout(() => speakNewOrder(o), delayOffset + idx * 3500);
+        notifyStreak.timers.push(tid);
+      });
+    }
+
+    // Thông báo hệ thống (gộp theo kênh TikTok / Shopee, thay thế tag cũ để không spam)
     if ('Notification' in window && Notification.permission === 'granted') {
-      regularOrders.forEach(o => {
-        const isTt = isTikTokOrder(o);
-        const title = isTt ? ('Đơn TikTok mới · ' + (o.label || '')) : ('Đơn mới · ' + (o.label || ''));
-        const body = isTt ? 'Có đơn TikTok mới' : `Đã có đơn mới của khách hàng ${o.customer || '—'}`;
+      if (ttOrders.length > 0) {
+        const nTt = notifyStreak.tt;
+        const body = nTt > 1 ? `Có ${nTt} đơn TikTok mới` : 'Có đơn TikTok mới';
         try {
-          const n = new Notification(title, {
-            body,
+          const n = new Notification('Đơn TikTok mới', { body, icon: '/logo.png', tag: 'tiktok-batch', requireInteraction: false });
+          n.onclick = () => { window.focus(); n.close(); };
+        } catch (e) {}
+      }
+      if (spOrders.length > 0) {
+        const nSp = notifyStreak.sp;
+        const body = nSp > 1 ? `Có ${nSp} đơn Shopee mới` : 'Có đơn Shopee mới';
+        try {
+          const n = new Notification('Đơn Shopee mới', { body, icon: '/logo.png', tag: 'shopee-batch', requireInteraction: false });
+          n.onclick = () => { window.focus(); n.close(); };
+        } catch (e) {}
+      }
+      otherOrders.forEach(o => {
+        try {
+          const n = new Notification('Đơn mới · ' + (o.label || ''), {
+            body: `Đã có đơn mới của khách hàng ${o.customer || '—'}`,
             icon: '/logo.png',
             tag: 'order-' + o.id,
             requireInteraction: false
@@ -299,11 +362,15 @@ function notifyNewOrders(newOrders) {
 
     // Toast trên web
     if (overnightOrders.length === 0) {
-      if (regularOrders.length === 1) {
-        const o = regularOrders[0];
-        toast(isTikTokOrder(o) ? ('Có đơn TikTok mới · ' + (o.label || '')) : ('Đã có đơn mới của khách hàng ' + (o.customer || o.label)));
-      } else {
-        toast(`Có ${regularOrders.length} đơn mới`);
+      const toastParts = [...batchMsgs];
+      if (otherOrders.length === 1) {
+        const o = otherOrders[0];
+        toastParts.push(`Đơn mới: ${o.customer || o.label}`);
+      } else if (otherOrders.length > 1) {
+        toastParts.push(`Có ${otherOrders.length} đơn khác mới`);
+      }
+      if (toastParts.length > 0) {
+        toast(toastParts.join(' · '));
       }
     }
   }

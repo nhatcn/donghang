@@ -22,5 +22,5 @@ primary_region = 'sin'
   min_machines_running = 1
 
 [[vm]]
-  size = 'performance-2x'
-  memory = '4gb'
+  size = 'performance-4x'
+  memory = '8gb'
